@@ -777,9 +777,13 @@ pub const MAX_TEAMS: usize = 1024;
 /// The most charged bytes of objectives plus teams (names, criteria, display
 /// components and team members; see [`Scoreboard::state_bytes`]). Names alone
 /// may be 32767 bytes each on the wire, so a count cap by itself would still
-/// let a server retain tens of megabytes here; 4 MiB is orders of magnitude
-/// over a normal board's few kilobytes.
-pub const MAX_SCOREBOARD_BYTES: usize = 4 * 1024 * 1024;
+/// let a server retain tens of megabytes here. Charged bytes run well above
+/// what the server sent (each component node costs 16, every member also
+/// charges its bucket storage), and a large network's lobby (minemen.club,
+/// with hundreds of styled per-player teams and big member lists) went past
+/// 4 MiB seconds after joining. 64 MiB keeps the bound while leaving room
+/// for such boards.
+pub const MAX_SCOREBOARD_BYTES: usize = 64 * 1024 * 1024;
 
 /// Charged size of a text component: string bytes plus a fixed overhead per
 /// node, so a deeply nested component cannot hide its size.
