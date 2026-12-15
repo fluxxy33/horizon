@@ -890,18 +890,14 @@ impl Scoreboard {
                     .iter()
                     .fold(0usize, |sum, t| sum.saturating_add(team_charge(t))),
             )
-            // Memberships naming no kept team (only a local caller can still
-            // make one; `add_to_team` refuses) stay charged too.
-            .saturating_add(
-                self.team_of
-                    .iter()
-                    .filter(|(_, team)| self.team(team).is_none())
-                    .fold(0usize, |sum, (player, team)| {
-                        sum.saturating_add(
-                            player.len().saturating_add(team.len()).saturating_add(32),
-                        )
-                    }),
-            )
+            // Every membership also retains its `team_of` entry (a second
+            // player copy and a team-name copy), charged whether or not the
+            // team is still kept; a missing team is how a local caller can
+            // leave one (`add_to_team` refuses), and it stays charged either
+            // way. No per-membership team search: the charge needs none.
+            .saturating_add(self.team_of.iter().fold(0usize, |sum, (player, team)| {
+                sum.saturating_add(player.len().saturating_add(team.len()).saturating_add(32))
+            }))
     }
     pub fn objective(&self, name: &str) -> Option<&Objective> {
         self.objectives.iter().find(|o| o.name == name)
@@ -1580,6 +1576,17 @@ mod tests {
         assert!(team.players.is_empty());
         assert!(team.players.retained_bytes() > 0);
         assert!(sb.state_bytes() >= team.players.retained_bytes());
+    }
+
+    #[test]
+    fn team_of_copies_are_charged_for_every_membership() {
+        let mut sb = Scoreboard::default();
+        sb.add_team("a-very-long-team-name");
+        let before = sb.state_bytes();
+        assert!(sb.add_to_team("p", "a-very-long-team-name"));
+        // `team.players` charges the player copy (1 + 16); the `team_of`
+        // entry retains a second player copy and the team-name copy too.
+        assert!(sb.state_bytes() - before > 1 + 16 + "a-very-long-team-name".len());
     }
 
     fn board() -> Scoreboard {
