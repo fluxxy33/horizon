@@ -992,3 +992,23 @@ fn only_a_release_every_host_lacks_has_moved_on() {
     assert!(matches!(error, BuildDataError::MovedOn(_)), "{error:?}");
     assert!(into.join("deps/a.rmeta").is_file());
 }
+
+/// A pin newer than the stored releases list reads the list again before its SDK is checked; a
+/// listed pin never does, and a refresh that fails (offline) keeps the stored trust.
+#[test]
+fn a_pin_the_stored_list_lacks_refreshes_the_list_first() {
+    let base = tempfile::tempdir().unwrap();
+    let stale = |tags: &[&str]| Trust {
+        keys: Vec::new(),
+        kept_keys: Vec::new(),
+        list: Some(listing(base.path(), tags)),
+    };
+    let newer = format!("sdk-{BUILD}");
+    let fresh = || Ok(stale(&[newer.as_str()]));
+    let listed = stale(&[newer.as_str()]).or_refreshed(BUILD, || panic!("a listed pin refreshed"));
+    assert!(listed.list.unwrap().tag(&newer).is_some());
+    let refreshed = stale(&[]).or_refreshed(BUILD, fresh);
+    assert!(refreshed.list.unwrap().tag(&newer).is_some());
+    let offline = stale(&[]).or_refreshed(BUILD, || Err("offline".into()));
+    assert!(offline.list.unwrap().tag(&newer).is_none());
+}

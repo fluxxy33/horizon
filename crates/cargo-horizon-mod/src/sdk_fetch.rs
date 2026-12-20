@@ -232,7 +232,7 @@ pub(crate) fn ensure_sdk(project: &Path) -> Result<PinnedSdk, String> {
 fn ensure_sdk_from(base: &Base, project: &Path) -> Result<PinnedSdk, String> {
     let build = pin(project)?;
     let dir = project.join(DIR);
-    fetch(base, &Trust::read(base, false)?, &build, &dir, true)
+    fetch(base, &Trust::read_for(base, &build)?, &build, &dir, true)
 }
 
 /// The SDK the project at `project` pins, already prepared in its `.horizon/sdk/`: verified
@@ -572,6 +572,23 @@ impl Trust {
             return Err(snapshot.releases().expect_err("a damaged record"));
         }
         Ok(Self::from_snapshot(&snapshot))
+    }
+
+    /// [`Trust::read`] for `build`'s SDK: when the stored releases list does not name it (a pin
+    /// newer than the list), the list is read again first, or a release signed after a key rotation
+    /// would be checked with the previous keys and reported as tampered. Offline, the stored trust
+    /// stays.
+    pub(crate) fn read_for(base: &Base, build: &str) -> Result<Self, String> {
+        Ok(Self::read(base, false)?.or_refreshed(build, || Self::read(base, true)))
+    }
+
+    /// `self` when its list names `build`'s SDK, else what `refresh` gives, else `self`.
+    fn or_refreshed(self, build: &str, refresh: impl FnOnce() -> Result<Self, String>) -> Self {
+        let tag = format!("sdk-{build}");
+        if self.list.as_ref().is_some_and(|list| list.tag(&tag).is_some()) {
+            return self;
+        }
+        refresh().unwrap_or(self)
     }
 
     /// Trust by `snapshot`: its roles' release keys check what is kept whatever its releases
@@ -1180,7 +1197,7 @@ pub(crate) fn fetch_build(project: &Path, text: &str) -> Result<PinnedSdk, Strin
 /// old pin's signatures once its release is gone, while its kept `sdk.json` still checks.
 pub(crate) fn build_data(project: &Path, build: &str) -> Result<PathBuf, String> {
     let base = Base::from_env();
-    let trust = Trust::read(&base, false)?;
+    let trust = Trust::read_for(&base, build)?;
     build_data_from(&base, &trust, project, build).map_err(|error| match error {
         BuildDataError::MovedOn(why) => moved_on(&base, &trust, build, why),
         BuildDataError::Other(why) => why,
@@ -1191,7 +1208,7 @@ pub(crate) fn build_data(project: &Path, build: &str) -> Result<PathBuf, String>
 /// why, with no newer build looked up to name.
 pub(crate) fn update_build_data(project: &Path, build: &str) -> Result<PathBuf, BuildDataError> {
     let base = Base::from_env();
-    build_data_from(&base, &Trust::read(&base, false)?, project, build)
+    build_data_from(&base, &Trust::read_for(&base, build)?, project, build)
 }
 
 /// Why build data was refused.
