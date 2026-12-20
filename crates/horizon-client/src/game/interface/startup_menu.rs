@@ -1435,6 +1435,7 @@ impl Loading {
                 batch,
                 self.settings.master_volume,
                 &self.vanilla_root,
+                &self.settings.sound_device,
             );
             return;
         };

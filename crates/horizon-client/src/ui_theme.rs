@@ -754,12 +754,13 @@ static BOOT_START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock
 /// wordmark decodes from glowing blocks into its letters, left to right, then
 /// cools to white with its tagline (about two seconds, then it holds).
 /// Its sound, the player's own Minecraft beacon activation from the prepared resources at
-/// `root`, starts with the first frame at `volume` (the master volume, 0..1).
-pub fn draw_boot(atlas: &HudAtlas, batch: &mut HudBatch, volume: f32, root: &Path) {
+/// `root`, starts with the first frame at `volume` (the master volume, 0..1) on the output
+/// named `device` (the player's pick; empty for the system default).
+pub fn draw_boot(atlas: &HudAtlas, batch: &mut HudBatch, volume: f32, root: &Path, device: &str) {
     let t = BOOT_START
         .get_or_init(|| {
             if volume > 0.0 {
-                crate::audio::play_once(root.to_owned(), BOOT_SOUND, volume, 3.0);
+                crate::audio::play_once(root.to_owned(), BOOT_SOUND, volume, 3.0, device.to_owned());
             }
             std::time::Instant::now()
         })

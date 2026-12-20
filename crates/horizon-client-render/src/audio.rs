@@ -2286,11 +2286,18 @@ fn advance_inaudible(
     }
 }
 /// Plays the sound file at `path` in the resources at `root` once on the default output, at
-/// `volume`, for at most `seconds` (faded out over the last 0.3 s), on a thread of its own: the
+/// `volume` on the output named `device` (the system default when empty or gone), for at most
+/// `seconds` (faded out over the last 0.3 s), on a thread of its own: the
 /// boot sound, before the game's mixer exists. Silent where [`output_disabled`] says so or
 /// the file is missing (resources not prepared yet).
 #[cfg(feature = "audio")]
-pub fn play_once(root: std::path::PathBuf, path: &'static str, volume: f32, seconds: f32) {
+pub fn play_once(
+    root: std::path::PathBuf,
+    path: &'static str,
+    volume: f32,
+    seconds: f32,
+    device: String,
+) {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     if let Some(why) = output_disabled(|k| std::env::var_os(k)) {
         log::info!("Horizon: boot sound skipped, {why}");
@@ -2304,7 +2311,12 @@ pub fn play_once(root: std::path::PathBuf, path: &'static str, volume: f32, seco
             log::info!("Horizon: boot sound skipped, {path} is not prepared yet");
             return;
         };
-        let Some(device) = cpal::default_host().default_output_device() else {
+        let host = cpal::default_host();
+        let named = (!device.is_empty())
+            .then(|| host.output_devices().ok())
+            .flatten()
+            .and_then(|mut all| all.find(|d| d.name().is_ok_and(|n| n == device)));
+        let Some(device) = named.or_else(|| host.default_output_device()) else {
             return;
         };
         let Ok(config) = device.default_output_config() else {
@@ -2323,11 +2335,14 @@ pub fn play_once(root: std::path::PathBuf, path: &'static str, volume: f32, seco
             &config.into(),
             move |data: &mut [f32], _| {
                 for frame in data.chunks_mut(out_channels) {
-                    let at = position as usize;
+                    let (at, k) = (position as usize, position.fract());
                     let gain = volume * ((frames as f32 - position) / fade).clamp(0.0, 1.0);
                     for (c, out) in frame.iter_mut().enumerate() {
+                        let c = c.min(channels - 1);
+                        let sample = |f: usize| samples[f.min(frames - 1) * channels + c];
+                        // Linear between neighbours: the file's rate rarely matches the device's.
                         *out = if at < frames {
-                            samples[at * channels + c.min(channels - 1)] * gain
+                            (sample(at) + (sample(at + 1) - sample(at)) * k) * gain
                         } else {
                             0.0
                         };
@@ -2348,7 +2363,7 @@ pub fn play_once(root: std::path::PathBuf, path: &'static str, volume: f32, seco
     });
 }
 #[cfg(not(feature = "audio"))]
-pub fn play_once(_: std::path::PathBuf, _: &'static str, _: f32, _: f32) {}
+pub fn play_once(_: std::path::PathBuf, _: &'static str, _: f32, _: f32, _: String) {}
 /// Why the game should not open an output, if it should not:
 /// `HORIZON_NO_AUDIO`, or a virtual screen (`vscreen`), where agents and
 /// harnesses run the game and must stay off the user's speakers.
