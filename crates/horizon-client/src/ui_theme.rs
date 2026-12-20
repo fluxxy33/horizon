@@ -753,9 +753,15 @@ static BOOT_START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock
 /// The boot screen while the menu is not ready yet: on pure black, the
 /// wordmark decodes from glowing blocks into its letters, left to right, then
 /// cools to white with its tagline (about two seconds, then it holds).
-pub fn draw_boot(atlas: &HudAtlas, batch: &mut HudBatch) {
+/// Its chime starts with the first frame, at `volume` (the master volume, 0..1).
+pub fn draw_boot(atlas: &HudAtlas, batch: &mut HudBatch, volume: f32) {
     let t = BOOT_START
-        .get_or_init(std::time::Instant::now)
+        .get_or_init(|| {
+            if volume > 0.0 {
+                crate::audio::play_once(boot_chime(BOOT_CHIME_RATE), BOOT_CHIME_RATE, volume);
+            }
+            std::time::Instant::now()
+        })
         .elapsed()
         .as_secs_f32();
     draw_boot_at(atlas, batch, t);
@@ -845,6 +851,51 @@ fn draw_boot_at(atlas: &HudAtlas, batch: &mut HudBatch, t: f32) {
         );
     }
     ui.finish();
+}
+
+const BOOT_CHIME_RATE: u32 = 48_000;
+
+/// The boot animation's sound, mono at `rate`, synthesized so it ships no audio file: a
+/// rising shimmer while the letters scramble, a soft blip as each one locks (on the
+/// animation's own lock times) and a bright chord as the wordmark settles.
+fn boot_chime(rate: u32) -> Vec<f32> {
+    let r = rate as f32;
+    let mut out = vec![0.0f32; (2.6 * r) as usize];
+    let mut low = 0.0f32;
+    for (n, s) in out.iter_mut().enumerate() {
+        let t = n as f32 / r;
+        // Airy noise, low-passed, swelling until the last letter locks.
+        low += 0.08 * ((noise(n as u32, 9) - 0.5) - low);
+        *s += low * 0.5 * smooth(0.0, 1.1, t) * (1.0 - smooth(1.15, 1.35, t));
+        // A blip per letter, on a rising pentatonic step.
+        for (i, semis) in [0.0f32, 3.0, 5.0, 7.0, 10.0, 12.0, 15.0].into_iter().enumerate() {
+            let dt = t - (0.55 + 0.11 * i as f32);
+            if (0.0..0.15).contains(&dt) {
+                let f = 880.0 * (semis / 12.0).exp2();
+                *s += (std::f32::consts::TAU * f * dt).sin() * 0.12 * (-dt / 0.04).exp();
+            }
+        }
+        // The settle chord: A, E, A, C#, B with a slow shimmer.
+        let dt = t - 1.25;
+        if dt > 0.0 {
+            let env = (dt / 0.02).min(1.0) * (-dt / 0.55).exp();
+            for (f, a) in [(220.0f32, 0.3), (329.63, 0.22), (440.0, 0.2), (554.37, 0.14), (987.77, 0.08)] {
+                let wobble = 1.0 + 0.002 * (std::f32::consts::TAU * 5.0 * dt).sin();
+                *s += (std::f32::consts::TAU * f * wobble * dt).sin() * a * env;
+            }
+        }
+    }
+    let peak = out.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    if peak > 0.0 {
+        out.iter_mut().for_each(|s| *s *= 0.8 / peak);
+    }
+    // The last 50 ms fade to silence: no click at the end.
+    let fade = (0.05 * r) as usize;
+    let len = out.len();
+    for (k, s) in out[len - fade..].iter_mut().enumerate() {
+        *s *= 1.0 - k as f32 / fade as f32;
+    }
+    out
 }
 
 /// 0 before `a`, 1 after `b`, eased in between.
@@ -961,6 +1012,10 @@ mod tests {
             .map(|v| v.pos[0])
             .fold((f32::MAX, f32::MIN), |(a, b), x| (a.min(x), b.max(x)));
         assert!(((min + max) / 2.0 - w / 2.0).abs() < 1.0, "the wordmark is centred");
+        let chime = boot_chime(BOOT_CHIME_RATE);
+        assert!(chime.len() as f32 / BOOT_CHIME_RATE as f32 <= 3.0, "the chime ends within 3 s");
+        let peak = chime.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        assert!((0.5..=1.0).contains(&peak), "the chime is audible and never clips");
         reset_atlas();
     }
 

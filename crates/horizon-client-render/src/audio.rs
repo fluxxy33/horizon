@@ -2285,6 +2285,50 @@ fn advance_inaudible(
         }
     }
 }
+/// Plays mono `samples` at `rate` once on the default output, on a thread of its own: the
+/// boot chime, before the game's mixer exists. Silent where [`output_disabled`] says so.
+#[cfg(feature = "audio")]
+pub fn play_once(samples: Vec<f32>, rate: u32, volume: f32) {
+    use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+    if let Some(why) = output_disabled(|k| std::env::var_os(k)) {
+        log::info!("Horizon: boot chime skipped, {why}");
+        return;
+    }
+    std::thread::spawn(move || {
+        let Some(device) = cpal::default_host().default_output_device() else {
+            return;
+        };
+        let Ok(config) = device.default_output_config() else {
+            return;
+        };
+        // shortcut: f32 outputs only (WASAPI, Core Audio and PipeWire's defaults); others skip the chime.
+        if config.sample_format() != cpal::SampleFormat::F32 {
+            return;
+        }
+        let channels = config.channels() as usize;
+        let step = rate as f32 / config.sample_rate().0 as f32;
+        let length = std::time::Duration::from_secs_f32(samples.len() as f32 / rate as f32 + 0.2);
+        let mut position = 0.0f32;
+        let stream = device.build_output_stream(
+            &config.into(),
+            move |data: &mut [f32], _| {
+                for frame in data.chunks_mut(channels) {
+                    frame.fill(samples.get(position as usize).copied().unwrap_or(0.0) * volume);
+                    position += step;
+                }
+            },
+            |e| log::warn!("Horizon: boot chime stream error: {e}"),
+            None,
+        );
+        if let Ok(stream) = stream
+            && stream.play().is_ok()
+        {
+            std::thread::sleep(length);
+        }
+    });
+}
+#[cfg(not(feature = "audio"))]
+pub fn play_once(_: Vec<f32>, _: u32, _: f32) {}
 /// Why the game should not open an output, if it should not:
 /// `HORIZON_NO_AUDIO`, or a virtual screen (`vscreen`), where agents and
 /// harnesses run the game and must stay off the user's speakers.
