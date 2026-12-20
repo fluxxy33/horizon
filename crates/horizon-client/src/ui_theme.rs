@@ -760,7 +760,13 @@ pub fn draw_boot(atlas: &HudAtlas, batch: &mut HudBatch, volume: f32, root: &Pat
     let t = BOOT_START
         .get_or_init(|| {
             if volume > 0.0 {
-                crate::audio::play_once(root.to_owned(), BOOT_SOUND, volume, 3.0, device.to_owned());
+                crate::audio::play_once(
+                    root.to_owned(),
+                    BOOT_SOUND,
+                    volume,
+                    3.0,
+                    device.to_owned(),
+                );
             }
             std::time::Instant::now()
         })
@@ -824,8 +830,22 @@ fn draw_boot_at(atlas: &HudAtlas, batch: &mut HudBatch, t: f32) {
                 let bh = ch_h * (0.25 + 0.45 * noise(seed, 6));
                 let bx = x + (w - bw) * noise(seed, 7);
                 let by = cy + (ch_h - bh) * noise(seed, 8);
-                fill(&mut ui, bx - 1.5, by - 1.5, bw + 3.0, bh + 3.0, alpha(BOOT_GLOW, 0.25));
-                fill(&mut ui, bx, by, bw, bh, alpha(mix(BOOT_GLOW, 0xFFFFFF, 0.3), 0.95));
+                fill(
+                    &mut ui,
+                    bx - 1.5,
+                    by - 1.5,
+                    bw + 3.0,
+                    bh + 3.0,
+                    alpha(BOOT_GLOW, 0.25),
+                );
+                fill(
+                    &mut ui,
+                    bx,
+                    by,
+                    bw,
+                    bh,
+                    alpha(mix(BOOT_GLOW, 0xFFFFFF, 0.3), 0.95),
+                );
             }
             continue;
         }
@@ -835,7 +855,14 @@ fn draw_boot_at(atlas: &HudAtlas, batch: &mut HudBatch, t: f32) {
         if glow > 0.0 {
             for (dx, dy) in [(-2.0, 0.0), (2.0, 0.0), (0.0, -2.0), (0.0, 2.0)] {
                 let c = alpha(BOOT_GLOW, 0.35 * glow);
-                ui.text(Face::SemiBold, size, x + dx, top + dy, c, &word[i..i + ch.len_utf8()]);
+                ui.text(
+                    Face::SemiBold,
+                    size,
+                    x + dx,
+                    top + dy,
+                    c,
+                    &word[i..i + ch.len_utf8()],
+                );
             }
         }
         let c = color::hex(mix(BOOT_GLOW, 0xFFFFFF, 0.35 + 0.65 * cool), 255);
@@ -966,12 +993,18 @@ mod tests {
         // Every letter, the glow and the tagline have settled by 2.2 s.
         draw_boot_at(&atlas, &mut batch, 2.7);
         assert!(!blue(&batch), "once settled, only white and grey are left");
-        assert!(!batch.patches.is_empty(), "the glyphs are queued for the atlas");
+        assert!(
+            !batch.patches.is_empty(),
+            "the glyphs are queued for the atlas"
+        );
         let (min, max) = batch.vertices[6..]
             .iter()
             .map(|v| v.pos[0])
             .fold((f32::MAX, f32::MIN), |(a, b), x| (a.min(x), b.max(x)));
-        assert!(((min + max) / 2.0 - w / 2.0).abs() < 1.0, "the wordmark is centred");
+        assert!(
+            ((min + max) / 2.0 - w / 2.0).abs() < 1.0,
+            "the wordmark is centred"
+        );
         reset_atlas();
     }
 
