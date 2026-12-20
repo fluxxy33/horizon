@@ -585,7 +585,11 @@ impl Trust {
     /// `self` when its list names `build`'s SDK, else what `refresh` gives, else `self`.
     fn or_refreshed(self, build: &str, refresh: impl FnOnce() -> Result<Self, String>) -> Self {
         let tag = format!("sdk-{build}");
-        if self.list.as_ref().is_some_and(|list| list.tag(&tag).is_some()) {
+        if self
+            .list
+            .as_ref()
+            .is_some_and(|list| list.tag(&tag).is_some())
+        {
             return self;
         }
         refresh().unwrap_or(self)
