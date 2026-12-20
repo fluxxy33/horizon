@@ -2285,50 +2285,70 @@ fn advance_inaudible(
         }
     }
 }
-/// Plays mono `samples` at `rate` once on the default output, on a thread of its own: the
-/// boot chime, before the game's mixer exists. Silent where [`output_disabled`] says so.
+/// Plays the sound file at `path` in the resources at `root` once on the default output, at
+/// `volume`, for at most `seconds` (faded out over the last 0.3 s), on a thread of its own: the
+/// boot sound, before the game's mixer exists. Silent where [`output_disabled`] says so or
+/// the file is missing (resources not prepared yet).
 #[cfg(feature = "audio")]
-pub fn play_once(samples: Vec<f32>, rate: u32, volume: f32) {
+pub fn play_once(root: std::path::PathBuf, path: &'static str, volume: f32, seconds: f32) {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     if let Some(why) = output_disabled(|k| std::env::var_os(k)) {
-        log::info!("Horizon: boot chime skipped, {why}");
+        log::info!("Horizon: boot sound skipped, {why}");
         return;
     }
     std::thread::spawn(move || {
+        let source = ResourceSource::directory(root);
+        let Some((samples, rate, channels)) =
+            decode(&source, path, DecodeLimits::STATIC, None, || false)
+        else {
+            log::info!("Horizon: boot sound skipped, {path} is not prepared yet");
+            return;
+        };
         let Some(device) = cpal::default_host().default_output_device() else {
             return;
         };
         let Ok(config) = device.default_output_config() else {
             return;
         };
-        // shortcut: f32 outputs only (WASAPI, Core Audio and PipeWire's defaults); others skip the chime.
+        // shortcut: f32 outputs only (WASAPI, Core Audio and PipeWire's defaults); others skip the sound.
         if config.sample_format() != cpal::SampleFormat::F32 {
             return;
         }
-        let channels = config.channels() as usize;
+        let (out_channels, channels) = (config.channels() as usize, channels.max(1) as usize);
         let step = rate as f32 / config.sample_rate().0 as f32;
-        let length = std::time::Duration::from_secs_f32(samples.len() as f32 / rate as f32 + 0.2);
+        let frames = (samples.len() / channels).min((seconds * rate as f32) as usize);
+        let fade = 0.3 * rate as f32;
         let mut position = 0.0f32;
         let stream = device.build_output_stream(
             &config.into(),
             move |data: &mut [f32], _| {
-                for frame in data.chunks_mut(channels) {
-                    frame.fill(samples.get(position as usize).copied().unwrap_or(0.0) * volume);
+                for frame in data.chunks_mut(out_channels) {
+                    let at = position as usize;
+                    let gain = volume * ((frames as f32 - position) / fade).clamp(0.0, 1.0);
+                    for (c, out) in frame.iter_mut().enumerate() {
+                        *out = if at < frames {
+                            samples[at * channels + c.min(channels - 1)] * gain
+                        } else {
+                            0.0
+                        };
+                    }
                     position += step;
                 }
             },
-            |e| log::warn!("Horizon: boot chime stream error: {e}"),
+            |e| log::warn!("Horizon: boot sound stream error: {e}"),
             None,
         );
         if let Ok(stream) = stream
             && stream.play().is_ok()
         {
-            std::thread::sleep(length);
+            std::thread::sleep(std::time::Duration::from_secs_f32(
+                frames as f32 / rate as f32 + 0.2,
+            ));
         }
     });
 }
 #[cfg(not(feature = "audio"))]
-pub fn play_once(_: Vec<f32>, _: u32, _: f32) {}
+pub fn play_once(_: std::path::PathBuf, _: &'static str, _: f32, _: f32) {}
 /// Why the game should not open an output, if it should not:
 /// `HORIZON_NO_AUDIO`, or a virtual screen (`vscreen`), where agents and
 /// harnesses run the game and must stay off the user's speakers.
