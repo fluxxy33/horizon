@@ -1433,7 +1433,12 @@ impl Loading {
             horizon_client::ui_theme::draw_boot(
                 &self.boot,
                 batch,
-                self.settings.master_volume,
+                // The boot sound is a Horizon extra; a fork without them boots silent.
+                if cfg!(feature = "horizon-extras") {
+                    self.settings.master_volume
+                } else {
+                    0.0
+                },
                 &self.vanilla_root,
                 &self.settings.sound_device,
             );

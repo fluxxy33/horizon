@@ -2322,37 +2322,64 @@ pub fn play_once(
         let Ok(config) = device.default_output_config() else {
             return;
         };
-        // shortcut: f32 outputs only (WASAPI, Core Audio and PipeWire's defaults); others skip the sound.
-        if config.sample_format() != cpal::SampleFormat::F32 {
-            return;
-        }
         let (out_channels, channels) = (config.channels() as usize, channels.max(1) as usize);
         let step = rate as f32 / config.sample_rate().0 as f32;
         let frames = (samples.len() / channels).min((seconds * rate as f32) as usize);
         let fade = 0.3 * rate as f32;
         let mut position = 0.0f32;
-        let stream = device.build_output_stream(
-            &config.into(),
-            move |data: &mut [f32], _| {
-                for frame in data.chunks_mut(out_channels) {
-                    let (at, k) = (position as usize, position.fract());
-                    let gain = volume * ((frames as f32 - position) / fade).clamp(0.0, 1.0);
-                    for (c, out) in frame.iter_mut().enumerate() {
-                        let c = c.min(channels - 1);
-                        let sample = |f: usize| samples[f.min(frames - 1) * channels + c];
-                        // Linear between neighbours: the file's rate rarely matches the device's.
-                        *out = if at < frames {
-                            (sample(at) + (sample(at + 1) - sample(at)) * k) * gain
-                        } else {
-                            0.0
-                        };
-                    }
-                    position += step;
+        let fill = move |data: &mut [f32]| {
+            for frame in data.chunks_mut(out_channels) {
+                let (at, k) = (position as usize, position.fract());
+                let gain = volume * ((frames as f32 - position) / fade).clamp(0.0, 1.0);
+                for (c, out) in frame.iter_mut().enumerate() {
+                    let c = c.min(channels - 1);
+                    let sample = |f: usize| samples[f.min(frames - 1) * channels + c];
+                    // Linear between neighbours: the file's rate rarely matches the device's.
+                    *out = if at < frames {
+                        (sample(at) + (sample(at + 1) - sample(at)) * k) * gain
+                    } else {
+                        0.0
+                    };
                 }
-            },
-            |e| log::warn!("Horizon: boot sound stream error: {e}"),
-            None,
-        );
+                position += step;
+            }
+        };
+        // Any sample format, like `open_device`: fill in f32, then convert.
+        fn open<T: cpal::SizedSample + cpal::FromSample<f32>>(
+            device: &cpal::Device,
+            config: &cpal::StreamConfig,
+            mut fill: impl FnMut(&mut [f32]) + Send + 'static,
+        ) -> std::result::Result<cpal::Stream, cpal::BuildStreamError> {
+            let mut scratch = Vec::new();
+            device.build_output_stream(
+                config,
+                move |data: &mut [T], _| {
+                    scratch.resize(data.len(), 0.0f32);
+                    fill(&mut scratch);
+                    for (out, s) in data.iter_mut().zip(&scratch) {
+                        *out = T::from_sample(*s);
+                    }
+                },
+                |e| log::warn!("Horizon: boot sound stream error: {e}"),
+                None,
+            )
+        }
+        use cpal::SampleFormat as F;
+        let stream_config = config.config();
+        let stream = match config.sample_format() {
+            F::F32 => open::<f32>(&device, &stream_config, fill),
+            F::F64 => open::<f64>(&device, &stream_config, fill),
+            F::I16 => open::<i16>(&device, &stream_config, fill),
+            F::I32 => open::<i32>(&device, &stream_config, fill),
+            F::I8 => open::<i8>(&device, &stream_config, fill),
+            F::U16 => open::<u16>(&device, &stream_config, fill),
+            F::U32 => open::<u32>(&device, &stream_config, fill),
+            F::U8 => open::<u8>(&device, &stream_config, fill),
+            other => {
+                log::info!("Horizon: boot sound skipped, sample format {other}");
+                return;
+            }
+        };
         if let Ok(stream) = stream
             && stream.play().is_ok()
         {
