@@ -2,7 +2,6 @@
 //! ticks (`awaitingTeleportTime`), counted on the hub's own clock. A guest handed to a region's hub arrives with the
 //! stamps of the hub it left, whose clock the region's may lag (horizon-rust/horizon#16273).
 use super::pending_move_tests::*;
-use super::*;
 
 #[test]
 fn a_teleport_stamped_ahead_of_the_hubs_clock_is_sent_again_only_after_20_ticks() {

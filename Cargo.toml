@@ -106,6 +106,9 @@ too_many_arguments = "allow"
 type_complexity = "allow"
 needless_range_loop = "allow"
 large_enum_variant = "allow"
+# Vanilla's `x < a || x > b` tests stay as written: `!(a..=b).contains(&x)` is true for NaN,
+# theirs is not (clippy 1.97 started flagging the float ones).
+manual_range_contains = "allow"
 
 # wgpu-hal 31.0.1 with Horizon's patches: on NVIDIA with a Wayland surface it waits
 # for swapchain images on the CPU (swapchain/native.rs, `acquire_on_cpu`): a frame
