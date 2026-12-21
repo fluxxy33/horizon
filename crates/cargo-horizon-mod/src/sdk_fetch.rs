@@ -626,7 +626,11 @@ impl Trust {
     /// would be checked with the previous keys and reported as tampered. Offline, the stored trust
     /// stays.
     pub(crate) fn read_for(base: &Base, build: &str) -> Result<Self, String> {
-        Ok(Self::read(base, false)?.or_refreshed(build, || Self::read(base, true)))
+        let trust = Self::read(base, false)?;
+        if trust.refreshed {
+            return Ok(trust);
+        }
+        Ok(trust.or_refreshed(build, || Self::read(base, true)))
     }
 
     /// `self` when its list names `build`'s SDK, else what `refresh` gives, else `self`.
