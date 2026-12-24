@@ -1177,6 +1177,8 @@ always has them (operators only), whether or not `horizon-pregen` is on.
 
 The environment variables still override it: `HORIZON_PARALLEL_TICK=0` keeps every tick serial, `HORIZON_REGIONS=0` or
 `HORIZON_REGION_THREADS=0` keep the older parallel tick without regions (`HORIZON_REGIONS=1` is what `enabled = true` sets).
+On Linux, `HORIZON_SERVER_QUOTA_CPUS=1` constrains dedicated region workers to the process's available parallelism,
+picking distinct allowed cores before SMT siblings to reduce the risk that busy workers exhaust a CPU quota ahead of the coordinator.
 
 #### What changes with regions on
 
@@ -1408,6 +1410,19 @@ handed over in memory. It joins that region a tick or two later, or, while a sav
 part of it. It is lost if the region it left writes its old chunk in that time and the server is killed before the new
 region has saved. That gap is accepted: closing it would mean writing every crossing entity out as data. All this is
 about a killed server (`kill -9`, a crash); a power cut with `sync-chunk-writes=false` can lose more.
+
+**Damaged entity records.** When a chunk's record in `entities/r.X.Z.mca` is damaged (cut off, does not unpack, or has no
+list of entities), the chunk loads without the entities it had, and the next save that has an entity there replaces the
+record. (Vanilla does so for a record that is cut off, and never saves the chunk's entities again when the data does not
+unpack.) Before that, what is left of it is copied to `entities/c.<chunk x>.<chunk z>.corrupt` (`.corrupt.1`
+and so on when there is one already), and the log names the chunk and that file. The copy is the record as the region
+file has it: four bytes of length, one for the compression type, then the data. A record with no bytes left is replaced
+without a copy. If the copy cannot be written, the damaged record stays and the save fails with the reason. A record the
+disk could not read, one of an unknown compression type, or one of a newer version without a list of entities may be
+fine: it is not replaced, and entities in that chunk are not saved while the server runs. The same goes for a damaged
+record of a chunk that also has a `c.<chunk x>.<chunk z>.mcc` file, when it is not clear which of the two has the data;
+if that file is only a leftover, moving it away while the server is stopped ends this. This is about entities in Anvil
+worlds only.
 
 **Native mods** are called on the region that owns the player or chunk a hook is about: a player's packets,
 commands, menus, Input and Sneak events and payloads, their region's block and entity hooks, and `level_tick_pre`

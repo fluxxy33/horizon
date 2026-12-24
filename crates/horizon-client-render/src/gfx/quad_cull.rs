@@ -37,6 +37,8 @@ const INDEX_WORDS: u32 = 2 << 20;
 const MAX_INDEX_WORDS: u32 = (1 << 25) - PATTERN_WORDS;
 /// Frames whose word count can be on its way back at once.
 const READBACKS: usize = 3;
+/// Word counts over which the index buffer's peak use is taken before it may shrink.
+const WINDOW: u32 = 1800;
 /// Frames that list fewer solid quads than this draw them without it: the passes cost more
 /// than they save (on an RTX 4060 at 1080p, a village at render distance 16, 300,000 quads,
 /// lost 0.06 ms a frame, and at 32, 800,000, gained 0.1 ms).
@@ -107,6 +109,35 @@ fn grown(words: u32, asked: u32) -> u32 {
         .checked_next_multiple_of(1 << 20)
         .map_or(MAX_INDEX_WORDS, |n| n.min(MAX_INDEX_WORDS))
         .max(words)
+}
+
+/// The words to keep room for after a whole window of frames asked for `peak` at most:
+/// fewer only where half or less will do, so that a use that comes and goes does not make
+/// the buffer again and again, and never so few that `grown` would add to them at once.
+fn shrunk(words: u32, peak: u32) -> u32 {
+    let fit = grown(0, peak).max(INDEX_WORDS);
+    if fit <= words / 2 { fit } else { words }
+}
+
+/// The index buffer's use over the last frames.
+#[derive(Default)]
+struct Usage {
+    peak: u32,
+    counts: u32,
+}
+
+impl Usage {
+    /// Takes the words a frame asked for, with room for `words`: the room to have.
+    fn asked(&mut self, words: u32, asked: u32) -> u32 {
+        self.peak = self.peak.max(asked);
+        self.counts += 1;
+        let mut words = grown(words, asked);
+        if self.counts == WINDOW {
+            words = shrunk(words, self.peak);
+            *self = Self::default();
+        }
+        words
+    }
 }
 
 /// A frame's word count on its way back from the GPU.
@@ -248,6 +279,7 @@ pub struct QuadCull {
     /// The words `indices` has for chosen quads, 0 until it is made, and those it should.
     index_words: u32,
     wanted_words: u32,
+    usage: Usage,
     readbacks: [Readback; READBACKS],
     cursor: wgpu::Buffer,
     frame: wgpu::Buffer,
@@ -412,6 +444,7 @@ impl QuadCull {
             indices: index_buffer(device, 0),
             index_words: 0,
             wanted_words: INDEX_WORDS,
+            usage: Usage::default(),
             readbacks: std::array::from_fn(|_| Readback {
                 buffer: device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("Quad culling count"),
@@ -458,15 +491,23 @@ impl QuadCull {
         self.shared = None;
         // What this view grew the indices to goes too.
         self.wanted_words = INDEX_WORDS;
+        self.usage = Usage::default();
+    }
+
+    /// Makes every buffer and binding again with the next frame, and leaves the word counts
+    /// on their way: for a frame that may or may not have been submitted (`upload_again`).
+    /// One whose copy never ran reads an older count.
+    pub(super) fn remake(&mut self) {
+        self.release();
+        self.capacity = 0;
+        self.run_capacity = 0;
+        self.index_words = 0;
     }
 
     /// For a dropped encoder, or a buffer the device would not make: nothing of what was
     /// recorded or made is taken as done, and the next frame makes it again.
     pub(super) fn reset(&mut self) {
-        self.release();
-        self.capacity = 0;
-        self.run_capacity = 0;
-        self.index_words = 0;
+        self.remake();
         // Counts copied by the dropped encoder never arrive: what they map is stale.
         for r in &self.readbacks {
             let _ = r
@@ -499,7 +540,7 @@ impl QuadCull {
                         .map_or(0, u32::from_le_bytes);
                     r.buffer.unmap();
                     r.state.store(FREE, Ordering::Release);
-                    self.wanted_words = grown(self.wanted_words, asked);
+                    self.wanted_words = self.usage.asked(self.wanted_words, asked);
                 }
                 _ => {}
             }
@@ -823,6 +864,35 @@ mod tests {
         // Never shrunk, and no bigger than a binding can be.
         assert_eq!(super::grown(more, 1), more);
         assert_eq!(super::grown(more, u32::MAX), super::MAX_INDEX_WORDS);
+    }
+
+    #[test]
+    fn the_indices_shrink_after_a_window_of_low_use_and_not_back_and_forth() {
+        let start = super::INDEX_WORDS;
+        let spike = 8 * start;
+        let mut usage = super::Usage::default();
+        let big = usage.asked(start, spike);
+        // The window that saw the spike keeps its room.
+        let mut words = big;
+        for _ in 1..super::WINDOW {
+            words = usage.asked(words, start / 2);
+        }
+        assert_eq!(words, big);
+        // The next one, all low, gives it back.
+        for _ in 0..super::WINDOW {
+            words = usage.asked(words, start / 2);
+        }
+        assert_eq!(words, start);
+        // Use a little over half of the room keeps it.
+        let mut words = big;
+        for _ in 0..super::WINDOW {
+            words = usage.asked(words, big / 5 * 3);
+        }
+        assert_eq!(words, big);
+        // What it shrinks to is not grown again by the same use.
+        let less = super::shrunk(big, big / 4);
+        assert!(less < big);
+        assert_eq!(super::grown(less, big / 4), less);
     }
 
     #[test]

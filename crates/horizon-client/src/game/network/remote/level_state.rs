@@ -3,7 +3,34 @@
 use super::*;
 
 impl Game<'_> {
-    pub(super) fn set_registries_body(&mut self, registries: Arc<Dynamic>) -> Result<()> {
+    pub(super) fn set_registries_body(&mut self, mut registries: Arc<Dynamic>) -> Result<()> {
+        let older = self
+            .remote
+            .as_ref()
+            .is_some_and(|r| !r.session.server_version().is_pinned_layout());
+        // By registry, how many entries gave way to the game's own, and the first one's error.
+        let mut own = std::collections::BTreeMap::<&str, (usize, String)>::new();
+        // A refused entry leaves nothing applied.
+        while let Err(error) = self.apply_registries(registries.clone()) {
+            let root = self.res.core.item_data.root();
+            let Some((kind, replaced)) = older
+                .then(|| horizon_client::net::with_own_entry(&registries, &*error, root))
+                .flatten()
+            else {
+                return Err(error);
+            };
+            own.entry(kind).or_insert_with(|| (0, error.to_string())).0 += 1;
+            registries = Arc::new(replaced);
+        }
+        for (kind, (count, first)) in own {
+            log::warn!(
+                "Can't read {count} entries of the server's {kind} registry, using the game's own: {first}"
+            );
+        }
+        Ok(())
+    }
+    fn apply_registries(&mut self, registries: Arc<Dynamic>) -> Result<()> {
+        registries.check_dimensions()?;
         let entries: Vec<(&str, serde_json::Value)> = registries
             .registries
             .get("minecraft:enchantment")
@@ -406,6 +433,8 @@ impl Game<'_> {
         if self.release_when_settled && !freed_at.is_empty() {
             self.release_last_unload = Some(std::time::Instant::now());
         }
+        self.streaming
+            .light_backlog_first(&mut self.world, gone.iter().copied());
         let freed =
             horizon_client::streaming::Streaming::take_remote_columns(&mut self.world, gone);
         self.streaming.forget_columns(&mut self.world, gone);

@@ -396,10 +396,11 @@ impl Writer {
             self.flush();
         }
         if self.pad.is_some() && self.probe() {
-            // The lights go back to a host's defaults, if they were changed.
+            // The lights go back to a host's defaults, if the pad still shows others.
+            let shown = self.sent.map(|(state, _)| state).unwrap_or_default();
             let release = Output {
-                lightbar: self.state.lightbar.map(|_| DEFAULT_LIGHTBAR),
-                player_leds: self.state.player_leds.map(|_| PLAYER_1),
+                lightbar: shown.lightbar.map(|_| DEFAULT_LIGHTBAR),
+                player_leds: shown.player_leds.map(|_| PLAYER_1),
                 ..Output::release()
             };
             if let Some(pad) = self.pad.as_mut() {
@@ -534,11 +535,13 @@ impl Writer {
             out.left_trigger = Some(state.triggers[0]);
             out.right_trigger = Some(state.triggers[1]);
         }
-        if old.is_none_or(|s| s.lightbar != state.lightbar) {
-            out.lightbar = state.lightbar;
+        // One no longer asked for goes back to a host's default, once.
+        let old = old.unwrap_or_default();
+        if old.lightbar != state.lightbar {
+            out.lightbar = state.lightbar.or(Some(DEFAULT_LIGHTBAR));
         }
-        if old.is_none_or(|s| s.player_leds != state.player_leds) {
-            out.player_leds = state.player_leds;
+        if old.player_leds != state.player_leds {
+            out.player_leds = state.player_leds.or(Some(PLAYER_1));
         }
         if self.write(&out) {
             self.sent = Some((state, motors));
@@ -780,6 +783,52 @@ mod tests {
         assert_eq!(last.left_trigger, Some(TRIGGER_OFF));
         assert_eq!(last.right_trigger, Some(TRIGGER_OFF));
         assert!(old.iter().all(|out| out.rumble == [200, 100]));
+    }
+
+    /// Turning the lights off puts the pad's own back at once, and only once: not again with the
+    /// next report, nor when the pad is let go. Lights still on go back when it is let go.
+    #[test]
+    fn lights_no_longer_asked_for_go_back_to_the_default() {
+        struct Recorder(mpsc::Sender<Output>);
+        impl Handle for Recorder {
+            fn write(&mut self, out: &Output) -> HidResult<()> {
+                let _ = self.0.send(*out);
+                Ok(())
+            }
+            fn read(&self, _buf: &mut [u8], _millis: i32) -> HidResult<usize> {
+                Ok(0)
+            }
+        }
+        let on = State {
+            lightbar: Some([200, 0, 0]),
+            player_leds: Some(0b01010),
+            ..State::default()
+        };
+        let lights = |states: &[State]| {
+            let (sent, reports) = mpsc::channel();
+            let mut writer = Writer::new(Arc::default(), Arc::default());
+            writer.pad = Some(Box::new(Recorder(sent)));
+            for state in states {
+                writer.state = *state;
+                writer.flush();
+            }
+            // The channel is closed, so this only lets the pad go.
+            let (link, messages) = mpsc::channel();
+            drop(link);
+            writer.run(messages);
+            let lit = |out: Output| Some((out.lightbar?, out.player_leds?));
+            reports.iter().filter_map(lit).collect::<Vec<_>>()
+        };
+        let shown = ([200, 0, 0], 0b01010);
+        let default = (DEFAULT_LIGHTBAR, PLAYER_1);
+        let off = State::default();
+        let still_off = State {
+            triggers: [[1; 11], TRIGGER_OFF],
+            ..off
+        };
+        assert_eq!(lights(&[on, off, still_off]), [shown, default]);
+        assert_eq!(lights(&[on]), [shown, default]);
+        assert_eq!(lights(&[off]), []);
     }
 
     #[test]

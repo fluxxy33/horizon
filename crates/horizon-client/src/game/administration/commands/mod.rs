@@ -296,7 +296,7 @@ impl Game<'_> {
             };
             let ctx = ctx.clone();
             game.exec.native_command_input = (id == "native_mod_command").then_some(parse.input);
-            let result = game.run_chain(&parse.context, &ctx);
+            let result = game.run_parsed_chain(&parse.context, &ctx);
             let ok = result.is_ok();
             if let Err(e) = result {
                 if e.input.is_some() {

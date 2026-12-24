@@ -2425,6 +2425,65 @@ fn regions_apart<'a>(
     (game, bots, y)
 }
 
+/// The hold `/setblock` puts on the chunk it edits (`TicketType.UNKNOWN`) times out in a region too: kept, the chunk
+/// stayed loaded for as long as the region ran.
+#[test]
+#[ignore = "daily"]
+fn a_chunk_a_command_edits_in_a_region_is_held_for_a_moment_only() {
+    on_server_stack(|| {
+        let mut resources = None;
+        let (mut game, _bots, y) =
+            regions_apart(&mut resources, "region-edit-hold", &["Alpha", "Bravo"]);
+        let chunk = (4803 >> 4, 0);
+        until(&mut game, "the chunk in Bravo's region", 120, |g| {
+            in_region(g, "Bravo", |w| w.world.chunks.contains_key(&chunk)) == Some(true)
+        });
+        let line = format!("setblock 4803 {} 5 minecraft:gold_block", y.floor());
+        let held = in_region(&mut game, "Bravo", |w| {
+            assert!(w.native_run_command(&line));
+            w.streaming.has_unknown_ticket(chunk)
+        });
+        assert_eq!(held, Some(true), "the command holds its chunk");
+        until(&mut game, "the hold's end", 60, |g| {
+            in_region(g, "Bravo", |w| w.streaming.has_unknown_ticket(chunk)) == Some(false)
+        });
+    });
+}
+
+/// A portal's hold on a chunk at the edge of a region that nobody is in any more, its neighbours another's or nobody's
+/// ground: it runs out all the same, and the region ends. Waiting for the neighbours, it kept both for good.
+#[test]
+#[ignore = "daily"]
+fn a_portals_hold_at_the_edge_of_an_empty_region_runs_out_and_the_region_ends() {
+    on_server_stack(|| {
+        let mut resources = None;
+        let (mut game, _bots, y) =
+            regions_apart(&mut resources, "region-portal-edge", &["Alpha", "Bravo"]);
+        let bravo = region_of_player(&mut game, "Bravo").unwrap();
+        in_region(&mut game, "Bravo", |w| {
+            let shift = super::regions::SECTION_SHIFT;
+            let &(x, z) = w.regions.area.keys().max().unwrap();
+            let edge = ((x << shift) + (1 << shift) - 1, z << shift);
+            let map = &w.regions.link.as_ref().unwrap().shared.map;
+            assert!(map.owner_of_chunk(edge).is_some_and(|o| o.id == bravo));
+            assert!(map.owner_of_chunk((edge.0 + 1, edge.1)).is_none());
+            w.tickets.add_portal(edge);
+            let to = super::region_tasks::Arrival {
+                dim: Dim::Overworld,
+                position: [8.5, y, 5.5],
+                rotation: None,
+                keep_motion: false,
+            };
+            w.teleport_player_task(offline_uuid("Bravo"), to);
+        })
+        .expect("Bravo's region");
+        until(&mut game, "the end of the region Bravo left", 90, |g| {
+            !g.live_region_ids().contains(&bravo)
+        });
+        assert_eq!(game.tickets.portal_tickets(), [], "the hold ran out");
+    });
+}
+
 /// A mod's sidebars for a player who goes to another region in the tick they are sent in: their client is never
 /// told of an objective it has (a vanilla one ends its connection at that), and has none once they are taken away.
 #[test]

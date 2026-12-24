@@ -6,6 +6,43 @@ impl Renderer {
     pub fn has_section(&self, key: SectionKey) -> bool {
         self.sections.contains(key)
     }
+    /// `LevelRenderer.isSectionCompiledAndVisible`: whether the section
+    /// containing block `pos` has been compiled and accepted (including an
+    /// empty section) and its fade-in visibility has reached
+    /// `CHUNK_VISIBILITY_THRESHOLD` (`0.3`).
+    pub fn is_section_compiled_and_visible(&self, pos: [i32; 3], fade_seconds: f32) -> bool {
+        let Some(sy) = self.layout.section_index(pos[1]) else {
+            return false;
+        };
+        let key = (pos[0] >> 4, sy as i32, pos[2] >> 4);
+        let compiled = self.has_mesh(key);
+        let fade_ms = self.chunk_fade_millis(fade_seconds);
+        let now = std::time::Instant::now();
+        section_fade::section_compiled_and_visible(
+            compiled,
+            self.section_uploaded.get(&key),
+            fade_ms,
+            now,
+        )
+    }
+    /// `SectionOcclusionGraph.runUpdates`: the section holding block `pos`, all air in a loaded
+    /// chunk, counts as compiled from now on without waiting for its neighbours, unless it was
+    /// already. Its own mesh replaces this one as any later mesh would.
+    pub fn compile_air_section(&mut self, pos: [i32; 3]) {
+        let Some(sy) = self.layout.section_index(pos[1]) else {
+            return;
+        };
+        let key = (pos[0] >> 4, sy as i32, pos[2] >> 4);
+        if !self.has_mesh(key) {
+            self.upload(key, &SectionMesh::default());
+        }
+    }
+    /// Whether the section at `key` has its mesh (`set_detail`), an empty one too.
+    fn has_mesh(&self, key: SectionKey) -> bool {
+        self.detail_columns
+            .get(&(key.0, key.2))
+            .is_some_and(|mask| mask.contains(key.1 as usize))
+    }
     /// Bring the cave culling graph up to date for `camera` without waiting:
     /// a search this starts runs on its worker while the frame is prepared,
     /// and `render` takes it if it has finished.
@@ -31,8 +68,15 @@ impl Renderer {
             copies.section(key, mesh);
         }
         let facts = MeshFacts::of(mesh);
+        let had_upload_time = self.section_uploaded.contains_key(&key);
         let fading = self.before_mesh(key, &facts);
         let mut section = self.upload_mesh(mesh, crate::mesher::UV_STEPS as u16);
+        // `before_mesh` stamped a first mesh's upload time; with no room in the arena nothing
+        // was uploaded, so the stamp goes: a later upload fades in from its own time, and
+        // `is_section_compiled_and_visible` does not read a fade that never began.
+        if section.is_none() && !facts.empty && !had_upload_time {
+            self.section_uploaded.remove(&key);
+        }
         if let Some(s) = section.as_mut().filter(|_| self.ray_looks) {
             s.ray_looks = [&mesh.solid_looks, &mesh.translucent_looks].map(|l| l[..].into());
         }
@@ -139,7 +183,9 @@ impl Renderer {
         // an arena of their own. With video and system memory both full, the
         // section is not drawn. The solid ones in the compact layout where the
         // mesher made it and the passes read it (`packed_quads`).
-        // A narrow layout meshed before the renderer left it goes up as vertices.
+        // A narrow layout meshed before the renderer left it goes up as vertices. So does a
+        // layout without the sources a pack reads (`narrow::source_quads`).
+        let pack = self.pack_post.as_ref().is_some_and(|p| p.1.is_some());
         let narrow_ok = if mesh.packed_far {
             self.far_narrow_quads && !self.terrain_looks
         } else {
@@ -148,7 +194,8 @@ impl Renderer {
         let packed = self.packed_quads
             && !mesh.packed.is_empty()
             && solid > 0
-            && (!mesh.narrow || narrow_ok);
+            && (!mesh.narrow || narrow_ok)
+            && (!pack || mesh.narrow_sourced || mesh.packed_far);
         let solid_slots = if packed {
             mesh.packed.len() as u64
         } else {
@@ -265,13 +312,9 @@ impl Renderer {
                 }
             }
         } else if solid_slots > 0 {
-            let expanded_sources;
-            let solid_sources = if packed && mesh.narrow {
-                // Nothing reads them (`follow_narrow_layout`).
+            // Narrow records carry theirs.
+            let solid_sources: &[_] = if packed || !pack {
                 &[]
-            } else if packed {
-                expanded_sources = arena::expand_packed_sources(&mesh.packed, &mesh.solid_sources);
-                expanded_sources.as_slice()
             } else {
                 &mesh.solid_sources
             };
@@ -287,7 +330,7 @@ impl Renderer {
         }
         if attributes.is_none() && translucent_slots > 0 {
             // Nothing reads records' sources or looks, as narrow ones'.
-            let sources: &[_] = if translucent_packed {
+            let sources: &[_] = if translucent_packed || !pack {
                 &[]
             } else {
                 &mesh.translucent_sources
@@ -917,13 +960,14 @@ impl Renderer {
         // and a fresh mesh, whose vertex, cell and mask room starts empty.
         self.cloud_mesh = Default::default();
         self.cloud_rebuild.release();
-        let cloud_usage = wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST;
-        let cloud_size = 4 * std::mem::size_of::<Vertex>() as u64;
-        if let Some(buffer) =
-            frame_targets::buffer(&self.device, "Cloud vertices", cloud_size, cloud_usage)
-        {
-            self.cloud_buffer = buffer;
-            self.cloud_capacity = 4;
+        self.cloud_vertices = None;
+        if let Some(buffer) = frame_targets::buffer(
+            &self.device,
+            "Cloud quads",
+            4,
+            wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        ) {
+            self.cloud_instances = buffer;
         }
         // The Hi-Z pyramid and the depth it bound are the window's: the next world's
         // first `bind_depth` makes them again. The test and phase 2 buffers the world
@@ -1105,15 +1149,18 @@ impl Renderer {
     }
     /// Uploads solid quads in the compact layout (`packed_quads`) unless a pack reads the
     /// arena's vertices as `TerrainVertex`es: a `shaders/` pack's terrain and shadow
-    /// programs outside flat draws (flat ones unpack the records via `pack_atlas::PULL_FLAT`
-    /// and read per-slot `solid_sources`).
+    /// programs outside flat draws (flat ones unpack the records, narrow ones with their
+    /// quads' sources, via `pack_atlas::PULL_FLAT`).
     /// Leaving it drops every section and far tile for the game to mesh again.
     pub(super) fn follow_packed_layout(&mut self) {
         if self.world_held {
             return;
         }
         let pack = self.pack_post.as_ref().and_then(|p| p.1.as_ref()).is_some();
-        if packed::set_greedy_decodable(!pack) && crate::mesher::greedy_meshing() {
+        // The ray scene stores a quad's corners with UVs in 16 bits: no repeats.
+        if packed::set_greedy_decodable(!pack && self.ray_scene.is_none())
+            && crate::mesher::merges_faces()
+        {
             self.sections_dropped = true;
             self.clear_sections(self.layout);
         }
@@ -1123,7 +1170,17 @@ impl Renderer {
             self.pack_terrain_flat,
             self.packed_on,
         );
-        self.follow_narrow_layout(want && !pack);
+        narrow::source_quads(pack);
+        // Sections uploaded before a pack drew carry no sources for it: the first world
+        // frame with one meshes them all again.
+        if pack != self.pack_laid_out {
+            self.pack_laid_out = pack;
+            if pack && !self.sections.is_empty() {
+                self.sections_dropped = true;
+                self.clear_sections(self.layout);
+            }
+        }
+        self.follow_narrow_layout(want);
         self.follow_far_narrow_layout(want);
         if want == self.packed_quads {
             return;
@@ -1143,8 +1200,8 @@ impl Renderer {
         }
     }
     /// Meshes compact records in their 12-byte form (`mesher::narrow`) while nothing reads
-    /// per-slot side data: no shader pack, no looks, no visibility buffer. Leaving it drops
-    /// narrow sections for the game to mesh again.
+    /// per-slot side data: no looks, no visibility buffer. Leaving it drops narrow sections
+    /// for the game to mesh again.
     fn follow_narrow_layout(&mut self, compact: bool) {
         let want = compact && !self.terrain_looks && self.visbuf.is_none();
         if want == self.narrow_quads {
@@ -1159,13 +1216,17 @@ impl Renderer {
     }
     /// Uploads translucent quads as records (`mesher::fluid_records`) while solid ones go
     /// narrow and nothing else reads their vertices: the ray scene and a material's
-    /// pipelines do. Leaving it drops the sections that hold records.
+    /// pipelines do, and so does a shader pack. Leaving it drops the sections that hold
+    /// records.
     pub(super) fn follow_water_records(&mut self) {
         if self.world_held {
             return;
         }
         let material = self.external.as_deref().and_then(|e| e.terrain_layers());
-        let want = self.narrow_quads && self.ray_scene.is_none() && material.is_none();
+        let want = self.narrow_quads
+            && !self.pack_laid_out
+            && self.ray_scene.is_none()
+            && material.is_none();
         if want != self.water_records {
             self.water_records = want;
             if !want && self.sections.values().any(|s| s.translucent_packed) {

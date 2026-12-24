@@ -27,6 +27,9 @@
 //! reported (the night skip's sleep counts, `/tps`' numbers, the players they hold), leaves work for their next
 //! ticks, and takes home only the games that are between two ticks. A region whose tick panics or hangs is let go
 //! alone by the watchdog ([`Game::let_region_go`]).
+#[cfg(test)]
+#[path = "regions/portal_ticket_tests.rs"]
+mod portal_ticket_tests;
 #[path = "regions/transfer.rs"]
 mod transfer;
 
@@ -38,6 +41,7 @@ use super::{Dim, Game, Mob, Resources};
 use horizon_client::Result;
 use horizon_client::join_seq::{JoinList, Joined, ResidentList};
 use horizon_client::streaming::{Own, Tenure};
+use horizon_client::ticket_levels::PortalTicket;
 use horizon_core::fast_hash::{FxHashMap, FxHashSet};
 use horizon_core::position::ChunkPos;
 use std::collections::HashMap;
@@ -609,6 +613,7 @@ impl Spares {
         game.regions.link = None;
         game.regions.area.clear();
         game.tickets.set_paused(None);
+        game.tickets.take_portal_tickets(|_| true);
         game.regions
             .leaving
             .write()
@@ -922,6 +927,7 @@ pub(super) struct Seen {
     pub(super) wake_epoch: u64,
     pub(super) players: Vec<AwayPlayer>,
     pub(super) status: Vec<AwayStatus>,
+    pub(super) portal: Vec<PortalTicket>,
 }
 
 impl Report {
@@ -988,6 +994,8 @@ pub(super) struct Slot {
     pub(super) chat: Vec<horizon_client::lan::hub::chat::RegionChat>,
     /// Its players as `server-status` tells of them, and what it held, as it last reported.
     pub(super) status: Vec<AwayStatus>,
+    /// Its `PORTAL` tickets as it last had them: the server saves the level's (`Game::save_chunk_tickets`).
+    portal: Vec<PortalTicket>,
     pub(super) entities: usize,
     pub(super) entity_types: Vec<(String, u32)>,
     /// The last save request posted to it ([`Game::save_ask`]).
@@ -1052,6 +1060,7 @@ impl Slot {
             born: Vec::new(),
             chat: Vec::new(),
             status: Vec::new(),
+            portal: Vec::new(),
             entities: 0,
             entity_types: Vec::new(),
             save_sent: 0,
@@ -1068,6 +1077,14 @@ impl Slot {
         match self.game.as_deref() {
             Some(w) => self.save_saved.max(w.regions.saves.saved),
             None => self.save_saved.max(self.cell.saved.load(Ordering::Acquire)),
+        }
+    }
+
+    /// The `PORTAL` tickets of its ground.
+    pub(in crate::game) fn portal_tickets(&self) -> &[PortalTicket] {
+        match self.game.as_deref() {
+            Some(w) => w.tickets.portal_tickets(),
+            None => &self.portal,
         }
     }
 
@@ -1106,6 +1123,7 @@ impl Slot {
             };
             self.players = seen.players;
             self.status = seen.status;
+            self.portal = seen.portal;
         }
         if let Some(saved) = saved {
             self.save_saved = self.save_saved.max(saved);
@@ -1165,6 +1183,7 @@ impl Slot {
         let Some(game) = self.game.take() else {
             return Ok(());
         };
+        self.portal = game.tickets.portal_tickets().to_vec();
         if let Err(game) = self.cell.put(game) {
             self.game = Some(game);
             return Err("a region thread could not start".to_owned());
@@ -1434,7 +1453,12 @@ impl Game<'_> {
     /// clock, the border, the ticket levels.
     pub(super) fn copy_tick_settings_from(&mut self, from: &Game<'_>) {
         self.copy_clock_from(from);
+        // A portal's ticket is of the game that owns its ground, which alone counts it down: this one keeps its
+        // own and gets no copy of `from`'s (`hand_portal_tickets`).
+        let portal = self.tickets.take_portal_tickets(|_| true);
         self.tickets = from.tickets.clone();
+        self.tickets.take_portal_tickets(|_| true);
+        self.tickets.give_portal_tickets(portal);
         // The pearls' tickets are of the game that ticks each pearl: this one's own, not `from`'s.
         self.tickets.retain_ender_pearls(|_| false);
         self.tickets
@@ -1794,6 +1818,12 @@ impl Game<'_> {
         self.bind_specialized_resident_owners(&journal);
     }
 
+    /// Region game `w`'s `PORTAL` tickets, this game's again with its ground.
+    fn take_portal_tickets_back(&mut self, w: &mut Game<'_>) {
+        self.tickets
+            .give_portal_tickets(w.tickets.take_portal_tickets(|_| true));
+    }
+
     /// Region game `w`'s part of the level back in place (after the level's own data, in region order), with
     /// what its tick left for the server: level events, spills, sounds and particles for the network.
     pub(super) fn take_region_back(
@@ -1806,6 +1836,7 @@ impl Game<'_> {
         w.prune_entity_memory();
         // Live pearls moved here keep their ticking ticket across the merge or landing.
         self.tickets.absorb_ender_pearls(&mut w.tickets);
+        self.take_portal_tickets_back(w);
         self.merge_region_scores(w);
         self.take_maps_back(w);
         self.take_raids_back(w);
@@ -2422,6 +2453,7 @@ impl Game<'_> {
             // The chunks kept loaded whatever the distance (`/forceload`, a mod's ticket) in the sections this
             // region owns are its streamer's to keep.
             sync_region_forced(&self.streaming, &set.shared, slot.uid, w);
+            hand_portal_tickets(&mut self.tickets, &set.shared, slot.uid, w);
             self.serve_waiting_joins(w, slot.uid, &set.shared, &joins);
             w.copy_distances_from(self);
             if let (Some(shell), Some(host)) = (w.lan.as_mut(), self.lan.as_ref()) {
@@ -2681,6 +2713,8 @@ impl Game<'_> {
         set.shared.map.release_all(uid);
         // Nothing can be queued for it now: the portal arrivals its game still holds are this game's.
         self.take_over_arrivals(uid);
+        self.tickets
+            .give_portal_tickets(std::mem::take(&mut slot.portal));
         // The raids and the End's fight it held go on in the server's game, and in the region that owns their
         // ground when one does.
         self.recover_level_owned(uid);
@@ -2732,6 +2766,7 @@ impl Game<'_> {
             self.take_raids_back(&mut w);
             self.take_level_owned_back(&mut w);
             self.take_maps_back(&mut w);
+            self.take_portal_tickets_back(&mut w);
             // Its waiting pearls are its host shell's, not the level's: they go back to the game
             // that owns their chunk (here, this one) before the shell rides into the spares.
             self.take_waiting_pearls_back(&mut w);
@@ -3338,6 +3373,9 @@ impl Game<'_> {
         // Its own chunks: the ones its players' areas need are loaded, generated, lit and unloaded here, on this
         // thread and the shared workers, as the server's tick does for the chunks no region owns.
         self.update_dedicated_streaming();
+        // The holds on chunks a command or a mod asked for time out here, as in the server's tick: one that stayed
+        // kept its chunk loaded and ticking, and the regions of the players on either side of it one region.
+        self.streaming.purge_unknown_tickets();
         self.update_world();
         steps.lap("region_stream");
         self.update_chunk_tickets();
@@ -3861,6 +3899,7 @@ impl Game<'_> {
             chunks,
             entities,
             entity_types,
+            portal: self.tickets.portal_tickets().to_vec(),
             places: hub.guests.iter().map(|g| g.chunk()).collect(),
             sleep: hub.away_sleep_for(self.dim.id()),
             wake_epoch: hub.wake_epoch,
@@ -3998,6 +4037,10 @@ impl Game<'_> {
         dest.refill_entity_ids(&link.pool);
         self.lend_maps(&mut dest);
         self.lend_level_owned(&mut dest, &|c| layout.of_chunk(c).is_some());
+        dest.tickets.give_portal_tickets(
+            self.tickets
+                .take_portal_tickets(|c| layout.of_chunk(c).is_some()),
+        );
         let mut shell = dest.lan.take().unwrap_or_else(|| host.region_shell());
         host.lend_region(&mut shell, &conns, &mob_ids, dim, guests);
         if let Some(tracker) = tracker {
@@ -4194,6 +4237,26 @@ impl Game<'_> {
     }
 }
 
+/// Whether region `uid`, whose game is `w`, actively owns the section of chunk `c`.
+fn region_owns(shared: &SetShared, uid: RegionId, w: &Game<'_>, c: (i32, i32)) -> bool {
+    shared.map.owner_of_chunk(c).is_some_and(|o| o.id == uid)
+        && w.regions
+            .area
+            .contains_key(&(c.0 >> SECTION_SHIFT, c.1 >> SECTION_SHIFT))
+}
+
+/// Moves the server's `PORTAL` tickets on ground region `uid` owns into its game `w`: only there do they count
+/// down. The server has them from before the region took the ground, or placed them there itself.
+fn hand_portal_tickets(
+    server: &mut horizon_client::ticket_levels::ChunkTickets,
+    shared: &SetShared,
+    uid: RegionId,
+    w: &mut Game<'_>,
+) {
+    let handed = server.take_portal_tickets(|c| region_owns(shared, uid, w, c));
+    w.tickets.give_portal_tickets(handed);
+}
+
 /// Copies the forced chunks whose centre section `uid` actively owns into worker region `w`.
 fn sync_region_forced(
     server: &horizon_client::streaming::Streaming,
@@ -4211,12 +4274,7 @@ fn sync_region_forced(
     let mine: std::collections::HashSet<(i32, i32)> = server_forced
         .iter()
         .copied()
-        .filter(|&c| {
-            shared.map.owner_of_chunk(c).is_some_and(|o| o.id == uid)
-                && w.regions
-                    .area
-                    .contains_key(&(c.0 >> SECTION_SHIFT, c.1 >> SECTION_SHIFT))
-        })
+        .filter(|&c| region_owns(shared, uid, w, c))
         .collect();
     // Footprints can change even if the same centre remains forced.
     w.streaming.compact_forced.clear();
@@ -7892,6 +7950,7 @@ pub(super) mod tests {
                         wake_epoch: 0,
                         players: Vec::new(),
                         status: Vec::new(),
+                        portal: Vec::new(),
                     }),
                     ..Default::default()
                 });

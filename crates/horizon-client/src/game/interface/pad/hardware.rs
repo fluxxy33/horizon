@@ -1475,7 +1475,7 @@ impl Game<'_> {
             if std::env::var_os("HORIZON_DUALSENSE_HAPTICS").is_some_and(|v| v == "1")
                 && std::env::var_os("HORIZON_NO_AUDIO").is_none()
             {
-                self.pad.devices.haptics = horizon_dualsense::haptics::Haptics::open();
+                self.pad.devices.haptics = Some(horizon_dualsense::haptics::Haptics::start());
             }
         }
     }
@@ -1521,7 +1521,7 @@ impl Game<'_> {
             .devices
             .haptics
             .as_ref()
-            .filter(|_| self.pad_output().is_some())
+            .filter(|h| h.is_open() && self.pad_output().is_some())
         {
             describe("DualSense haptics");
             let steps = rumble.shape().into_iter().map(|step| {

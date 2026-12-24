@@ -201,13 +201,14 @@ pub fn main_with(
             // default included) is compiled in but doesn't run, so it provides nothing.
             let off = horizon_mod_package::mod_list::ModList::load(&launch.context.game_dir)
                 .effective_disabled(native);
-            let running: Vec<_> = native
+            let compiled: Vec<_> = native
                 .packages()
                 .iter()
                 .map(|p| &p.manifest)
                 .filter(|m| mods.iter().any(|entry| entry.fields().id == m.id))
-                .filter(|m| !off.contains(&m.id))
                 .collect();
+            let (off, running): (Vec<_>, Vec<_>) =
+                compiled.iter().copied().partition(|m| off.contains(&m.id));
             let bundled: Vec<_> = mods.iter().map(|entry| entry.fields().id).collect();
             // The wasm mods get their inventory before the dispatch list is installed. One that fails there
             // is refused with all that needs it, on either target, and the rest is loaded anew.
@@ -216,6 +217,7 @@ pub fn main_with(
                     launch,
                     &horizon_client::logging::player_dir(),
                     &running,
+                    &off,
                     failed,
                 );
                 let refused = wasm.refused_across.clone();
@@ -231,9 +233,9 @@ pub fn main_with(
                     .iter()
                     .filter(|(id, _)| wasm.refused_across.contains(id));
                 for (id, why) in refused_native {
-                    if let Some(manifest) = running.iter().find(|m| m.id == *id && patches_game(m))
+                    if let Some(manifest) = compiled.iter().find(|m| m.id == *id && patches_game(m))
                     {
-                        wasm.report(&running);
+                        wasm.report(&compiled);
                         eprintln!(
                             "Horizon: mod load refused: {}: {why}; it patches the game, so the game can't start without it",
                             manifest.id
@@ -299,33 +301,43 @@ pub fn main_with(
                                 // Refused: what it needs may be out too, so as an installed package it
                                 // would fail the whole resolution.
                                 let refused = wasm.refused.iter().any(|(id, _)| *id == manifest.id);
-                                !code || (!refused && !code_ids.contains(manifest.id.as_str()))
+                                !refused && !(code && code_ids.contains(manifest.id.as_str()))
                             })
                             .map(|source| &source.package.manifest),
                     )
                     .collect();
-                let order = horizon_mod_package::dependencies::Overrides::read(
+                let stop = |error: String| -> ! {
+                    wasm.report(&compiled);
+                    eprintln!("Horizon: mod load refused: {error}");
+                    horizon_client::logging::flush();
+                    std::process::exit(1);
+                };
+                let overrides = horizon_mod_package::dependencies::Overrides::read(
                     &launch
                         .context
                         .game_dir
                         .join(horizon_mod_package::mod_list::DIR),
                 )
-                .and_then(|overrides| {
-                    let resolution = horizon_mod_package::dependencies::resolve_manifests(
-                        &manifests, side, &overrides,
-                    )
-                    .map_err(|error| error.to_string())?;
-                    horizon_mod_package::dependencies::resolve_links(&inputs)
-                        .map_err(|error| format!("code link requirements refused: {error}"))?;
-                    Ok(resolution)
-                })
-                .unwrap_or_else(|error| {
-                    wasm.report(&running);
-                    eprintln!("Horizon: mod load refused: {error}");
-                    horizon_client::logging::flush();
-                    std::process::exit(1);
+                .unwrap_or_else(|error| stop(error));
+                let resolved = horizon_mod_package::dependencies::resolve_manifests(
+                    &manifests, side, &overrides,
+                )
+                .and_then(|order| {
+                    horizon_mod_package::dependencies::resolve_links(&inputs).map(|_| order)
                 });
-                let refused_native: Vec<String> = (running.iter())
+                let order = match resolved {
+                    Ok(order) => order,
+                    Err(error) => {
+                        // One without a library it needs stays out; anything else stops the start.
+                        match horizon_mod_wasm::needs_refused(&error, &wasm.refused)
+                            .or_else(|| horizon_mod_wasm::without_library(&error, &manifests, side))
+                        {
+                            Some(out) => return Err(vec![out]),
+                            None => stop(error.to_string()),
+                        }
+                    }
+                };
+                let refused_native: Vec<String> = (compiled.iter())
                     .filter(|m| wasm.refused_across.contains(&m.id))
                     .map(|m| m.id.clone())
                     .collect();
@@ -348,7 +360,7 @@ pub fn main_with(
                     .filter(|p| !refused_native.iter().any(|id| id == p.id()))
                     .collect();
                 wasm.initialize(&inventory)?;
-                wasm.report(&running);
+                wasm.report(&compiled);
                 wasm.publish();
                 for warning in &order.warnings {
                     log::warn!("Horizon: {warning}");
@@ -373,11 +385,19 @@ pub fn main_with(
                         })
                         .collect(),
                 ));
+                horizon_client::save::level_mods::leave_out(
+                    (wasm.refused.iter().map(|(id, _)| id.clone()))
+                        .filter(|id| !off.iter().any(|m| m.id == *id)),
+                );
                 let dispatched: Vec<String> = dispatched.into_iter().map(str::to_owned).collect();
                 Ok((packages, wasm, wasm_mods, dispatched, refused_native))
             };
             let (packages, wasm, wasm_mods, dispatched, refused_native) =
-                settle(&bundled, load, start);
+                settle(&bundled, load, start).unwrap_or_else(|(id, why)| {
+                    eprintln!("Horizon: mod load refused: {id}: {why}; leaving it out didn't help");
+                    horizon_client::logging::flush();
+                    std::process::exit(1);
+                });
             let mut entries: std::collections::BTreeMap<_, _> = mods
                 .into_iter()
                 .chain(wasm_mods)
@@ -434,6 +454,27 @@ pub fn main_with(
                             &[Text::literal(member), Text::literal(budget.limit.as_secs_f64().to_string()), Text::literal(why)],
                         ).plain()
                     }
+                    horizon_mod_wasm::Refusal::MissingDependency { dependency, version } => {
+                        Text::translate_with_fallback(
+                            "horizon.mods.library_missing",
+                            "needs %1$s %2$s, which isn't installed: install %1$s, or remove this mod",
+                            &[Text::literal(dependency), Text::literal(version)],
+                        ).plain()
+                    }
+                    horizon_mod_wasm::Refusal::OtherVersion { dependency, version, installed } => {
+                        Text::translate_with_fallback(
+                            "horizon.mods.library_version",
+                            "needs %1$s %2$s, but %3$s is installed: install a version of %1$s that fits",
+                            &[Text::literal(dependency), Text::literal(version), Text::literal(installed)],
+                        ).plain()
+                    }
+                    horizon_mod_wasm::Refusal::DependencyRefused { dependency } => {
+                        Text::translate_with_fallback(
+                            "horizon.mods.library_refused",
+                            "its dependency %s didn't load",
+                            &[Text::literal(dependency)],
+                        ).plain()
+                    }
                     other => other.to_string(),
                 }
             })
@@ -451,20 +492,30 @@ pub fn main_with(
 /// Loads and starts the mods until one attempt goes through, telling each `load` what failed in the attempts
 /// before it. `load` also returns the ids it refused. Every attempt begins with all `native` mods and leaves
 /// out only its own refusals, so inventory, content and code all come from the attempt that goes through.
-fn settle<L, F, T>(
+/// A mod that fails again though it was left out is the error: another attempt would end the same way.
+fn settle<L, W, T>(
     native: &[&'static str],
-    mut load: impl FnMut(&[F]) -> (L, Vec<String>),
-    mut start: impl FnMut(L, &[&'static str]) -> Result<T, Vec<F>>,
-) -> T {
-    let mut failed = Vec::new();
+    mut load: impl FnMut(&[(String, W)]) -> (L, Vec<String>),
+    mut start: impl FnMut(L, &[&'static str]) -> Result<T, Vec<(String, W)>>,
+) -> Result<T, (String, W)> {
+    let mut failed: Vec<(String, W)> = Vec::new();
     loop {
         let (loaded, refused) = load(&failed);
         let kept: Vec<_> = (native.iter().copied())
             .filter(|id| !refused.iter().any(|refused| refused == id))
             .collect();
         match start(loaded, &kept) {
-            Ok(started) => return started,
-            Err(more) => failed.extend(more),
+            Ok(started) => return Ok(started),
+            Err(more) => {
+                let known = failed.len();
+                for (id, why) in more {
+                    if failed[..known].iter().any(|(out, _)| *out == id) {
+                        return Err((id, why));
+                    }
+                    failed.push((id, why));
+                }
+                assert!(failed.len() > known, "a failed attempt names a mod");
+            }
         }
     }
 }
@@ -500,7 +551,7 @@ mod tests {
         let mut started = Vec::new();
         let dispatched = super::settle(
             &["addon", "alone"],
-            |failed: &[&str]| {
+            |failed: &[(String, ())]| {
                 attempts.push(failed.to_vec());
                 if attempts.len() == 1 {
                     (
@@ -514,14 +565,31 @@ mod tests {
             |wasm, native| {
                 started.push((wasm.clone(), native.to_vec()));
                 if wasm.contains(&"other") {
-                    return Err(vec!["other"]);
+                    return Err(vec![("other".to_owned(), ())]);
                 }
                 Ok([native, &wasm].concat())
             },
         );
-        assert_eq!(attempts, [vec![], vec!["other"]]);
+        assert_eq!(attempts, [vec![], vec![("other".to_owned(), ())]]);
         assert_eq!(started[0], (vec!["other"], vec!["alone"]));
-        assert_eq!(dispatched, ["addon", "alone", "library"]);
+        assert_eq!(dispatched.unwrap(), ["addon", "alone", "library"]);
+    }
+
+    /// `stuck` fails again after it was left out.
+    #[test]
+    fn a_mod_that_fails_though_left_out_ends_the_attempts() {
+        let mut attempts = 0;
+        let ended = super::settle(
+            &[],
+            |_: &[(String, &str)]| {
+                attempts += 1;
+                assert!(attempts < 10, "the attempts never end");
+                ((), Vec::new())
+            },
+            |(), _| Err::<(), _>(vec![("stuck".to_owned(), "needs lib")]),
+        );
+        assert_eq!(ended, Err(("stuck".to_owned(), "needs lib")));
+        assert_eq!(attempts, 2);
     }
 
     #[test]

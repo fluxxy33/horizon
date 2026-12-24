@@ -67,6 +67,7 @@ pub fn finish(limit: Duration) {
         let end = Instant::now() + limit;
         device::WORKERS.finish(end);
         xbox::device::WORKERS.finish(end);
+        haptics::WORKERS.finish(end);
     }
     #[cfg(target_os = "ios")]
     let _ = limit;

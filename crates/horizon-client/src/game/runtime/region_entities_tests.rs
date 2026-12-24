@@ -121,6 +121,105 @@ fn standing_pets_follow_a_remote_owner_only_to_safe_ground() {
     });
 }
 
+/// `Projectile.getOwner` finds the thrower anywhere on the server, and `isUnderSpawnProtection` asks about the
+/// projectile's level: a player in another dimension or region still lights and breaks nothing at the protected
+/// spawn. One who has left is a null owner, whom `Projectile.mayInteract` lets through.
+#[test]
+#[ignore = "daily"]
+fn a_projectile_keeps_the_limits_of_a_thrower_in_another_dimension_or_region() {
+    use horizon_client::lan::playerdata::uuid_ints;
+    use horizon_client::projectiles::{Hit, Projectile, ProjectileKind};
+    const SPAWN: [i32; 3] = [8, 64, 8];
+    fn check(game: &mut Game<'_>, limited: bool, case: &str) {
+        for radius in [16, 0] {
+            let hub = &mut game.lan.as_mut().unwrap().hub;
+            hub.spawn_protection = radius;
+            hub.ops.insert(900, 4);
+            let shot = |kind| {
+                let at = Vec3::new(8.5, 66.5, 8.5);
+                let mut p = Projectile::new(kind, at, Some(Who::Player));
+                (p.guest, p.owner_uuid) = (Some(13), Some(uuid_ints(13)));
+                (p.velocity, p.no_gravity) = (Vec3::new(0.0, -2.0, 0.0), true);
+                p
+            };
+            let mut hits = |name: &str, block: &str, hit: &mut dyn FnMut(&mut Game<'_>)| {
+                let state = game.pack.assets.registry.default_state(block).unwrap();
+                game.world.set(SPAWN[0], SPAWN[1], SPAWN[2], state).unwrap();
+                hit(game);
+                let left = game.world.block(SPAWN[0], SPAWN[1], SPAWN[2]);
+                let through = !limited || radius == 0;
+                assert_eq!(left != state, through, "{case}, radius {radius}: {name}");
+                game.tnts.clear();
+                game.creatures.projectiles.clear();
+            };
+            let land = |game: &mut Game<'_>, mut p: Projectile| {
+                let hit = Hit::Block {
+                    pos: SPAWN,
+                    at: Vec3::new(8.5, 65.0, 8.5),
+                    face: [0, 1, 0],
+                };
+                game.guest_projectile_hit(13, &mut p, hit).unwrap();
+            };
+            hits("a flaming arrow", "minecraft:tnt", &mut |game| {
+                let mut arrow = shot(ProjectileKind::Arrow {
+                    base_damage: 2.0,
+                    critical: false,
+                    effect: None,
+                });
+                arrow.arrow.as_mut().unwrap().fire_ticks = 100;
+                game.add_projectile(arrow);
+                game.tick_projectiles().unwrap();
+            });
+            hits("a fireball", "minecraft:tnt", &mut |game| {
+                let mut fireball = shot(ProjectileKind::SmallFireball);
+                fireball.fire_ticks = 20;
+                land(game, fireball);
+            });
+            hits("a flaming arrow", "minecraft:water_cauldron", &mut |game| {
+                let mut arrow = shot(ProjectileKind::Arrow {
+                    base_damage: 2.0,
+                    critical: false,
+                    effect: None,
+                });
+                arrow.arrow.as_mut().unwrap().fire_ticks = 100;
+                game.add_projectile(arrow);
+                game.tick_projectiles().unwrap();
+            });
+            hits("a fireball", "minecraft:powder_snow", &mut |game| {
+                let mut fireball = shot(ProjectileKind::SmallFireball);
+                fireball.fire_ticks = 20;
+                game.add_projectile(fireball);
+                game.tick_projectiles().unwrap();
+            });
+            hits("a snowball", "minecraft:decorated_pot", &mut |game| {
+                land(game, shot(ProjectileKind::Snowball));
+            });
+        }
+    }
+    crate::game::region_teleport_tests::on_server_stack(|| {
+        region_of_two_far_players(|a, spare, _shared, spares| {
+            a.options.execution_role = crate::game::execution_role::ExecutionRole::DedicatedServer;
+            a.level.world_spawn = Some(SPAWN);
+            let level = |game: &mut Game<'_>, name: &str| {
+                let hub = &mut game.lan.as_mut().unwrap().hub;
+                let _ = hub.update_guest(13, |g| g.dimension = name.into());
+                hub.publish_places();
+            };
+            level(a, "minecraft:the_nether");
+            check(a, true, "another dimension");
+            level(a, "minecraft:overworld");
+
+            spares.give(spare);
+            let b = a.region_topology().born.into_iter().next().unwrap().game;
+            b.lan.as_ref().unwrap().hub.publish_roster();
+            assert!(a.lan.as_ref().unwrap().hub.guest(13).is_none());
+            check(a, true, "another region");
+            a.lan.as_ref().unwrap().hub.lan.shared.roster_remove(13);
+            check(a, false, "left the server");
+        });
+    });
+}
+
 /// `ThrownTrident.playerTouch` and its Loyalty: a trident whose thrower stands elsewhere on the server is still
 /// theirs and flies after them. Anybody may take it, and nothing pulls it, while `getOwner()` finds nobody: the
 /// thrower watches the End credits or has left the server.
@@ -1252,8 +1351,8 @@ fn fresh_xp_orb_persists_uuid_without_duplicating_across_terminal_limbo_saves() 
     });
 }
 
-/// Regression for #24805 follow-up (2C): a terminal limbo merge that hits a corrupt on-disk entity
-/// record must return an error, preserve the corrupt file on disk, still save healthy held chunks,
+/// Regression for #24805 follow-up (2C): a terminal limbo merge that hits an on-disk entity record of
+/// an unknown compression type must return an error, preserve the file on disk, still save healthy held chunks,
 /// and succeed once the chunk becomes readable again.
 #[test]
 #[ignore = "daily"]
@@ -1289,7 +1388,7 @@ fn terminal_limbo_merge_surfaces_read_failure_without_clobbering_disk() {
             ));
             b.persist.uuids.insert(962, uuid_limbo);
 
-            // Corrupt the entity region file for `(limbo_chunk, 0)` on disk.
+            // The record of `(limbo_chunk, 0)` on disk has a compression type nobody knows.
             let rx = limbo_chunk.div_euclid(32);
             let lx = limbo_chunk.rem_euclid(32) as usize;
             let entities_dir = b.save.root.join("entities");
@@ -1299,7 +1398,7 @@ fn terminal_limbo_merge_surfaces_read_failure_without_clobbering_disk() {
             corrupt[lx * 4..lx * 4 + 4].copy_from_slice(&((2u32 << 8) | 1u32).to_be_bytes());
             let s2 = 2 * 4096;
             corrupt[s2..s2 + 4].copy_from_slice(&16u32.to_be_bytes());
-            corrupt[s2 + 4] = 2;
+            corrupt[s2 + 4] = 127;
             corrupt[s2 + 5..s2 + 20].fill(0xFF);
             std::fs::write(&region_path, &corrupt).unwrap();
 
