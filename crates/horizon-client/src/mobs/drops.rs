@@ -271,6 +271,7 @@ pub fn slot_item(m: &Mob, slot: &str) -> Option<LootStack> {
     }
     if let Some(full) = stored_slot_stack(m, slot) {
         stack.damage = full.damage as i32;
+        stack.components = loot_components(&full);
         if m.species() != Species::Panda {
             stack.count = full.count as i32;
         }
@@ -285,6 +286,27 @@ pub fn slot_item(m: &Mob, slot: &str) -> Option<LootStack> {
         }
     }
     Some(stack)
+}
+/// A stack's component patch as a loot stack carries it, without the damage and
+/// enchantments, which have fields of their own there.
+pub fn loot_components(
+    stack: &crate::items::ItemStack,
+) -> Vec<(String, Option<horizon_core::nbt::Tag>)> {
+    use horizon_core::nbt::Tag;
+    let Some(Tag::Compound(patch)) = crate::item_data::components_tag(0, stack.data()) else {
+        return Vec::new();
+    };
+    patch
+        .into_iter()
+        .filter_map(|(id, tag)| {
+            let id = id.to_string_lossy();
+            match id.strip_prefix('!') {
+                Some(removed) => Some((removed.to_owned(), None)),
+                None if matches!(&*id, "minecraft:damage" | "minecraft:enchantments") => None,
+                None => Some((id, Some(tag))),
+            }
+        })
+        .collect()
 }
 /// The `finalize` slot of a drop slot's name, for the slots a stack is kept in.
 fn slot_index(slot: &str) -> Option<usize> {

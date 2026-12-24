@@ -442,6 +442,8 @@ impl Enchantment {
 mod context_validation;
 #[path = "loot/holder_sets.rs"]
 mod holder_sets;
+#[path = "loot/item_predicates.rs"]
+mod item_predicates;
 
 /// Loot tables, items, enchantments and the tags they reference.
 pub struct LootData {
@@ -453,6 +455,8 @@ pub struct LootData {
     /// Each item type's default `attribute_modifiers` rows, the seed of a
     /// `set_attributes` that does not replace.
     default_modifiers: HashMap<String, Vec<AttributeAddition>>,
+    /// The default components item predicates read.
+    predicate_defaults: item_predicates::Defaults,
     /// Enchantments in registry (identifier) order.
     enchantments: Vec<Enchantment>,
     support_answers: crate::enchantment_answers::EnchantmentAnswerTable,
@@ -1812,10 +1816,12 @@ impl LootData {
         overlay_map(overlay, "item_modifier", &mut modifiers);
         let predicates = load_predicates(root, overlay)?;
         let mut default_modifiers: HashMap<String, Vec<AttributeAddition>> = HashMap::new();
+        let mut predicate_defaults = item_predicates::Defaults::default();
         let items = defaults
             .entries()
             .iter()
             .map(|(name, c)| {
+                predicate_defaults.add(name, c);
                 if let Some(list) = c["minecraft:attribute_modifiers"].as_array() {
                     let rows: Vec<AttributeAddition> = list
                         .iter()
@@ -1917,6 +1923,7 @@ impl LootData {
             predicates,
             items,
             default_modifiers,
+            predicate_defaults,
             enchantments,
             support_answers: Default::default(),
             primary_answers: Default::default(),
@@ -2638,12 +2645,12 @@ pub fn block_predicate_matches(
             }
         }
     }
-    // A custom predicate needs the predicate registry, which the place
-    // does not carry; only an empty map holds.
-    !predicate
-        .get("predicates")
-        .and_then(Value::as_object)
-        .is_some_and(|p| !p.is_empty())
+    // `DataComponentMatchers.partial`, on the same collected components.
+    let partial = &predicate["predicates"];
+    partial.as_object().is_none_or(serde_json::Map::is_empty)
+        || matches!(&place.block_entity_components, Some(Tag::Compound(components))
+            if item_predicates::Reader { data: None, sets: holder_set }
+                .block_entity(partial, components))
 }
 
 impl<R: RandomSource> Context<'_, R> {
@@ -7752,51 +7759,11 @@ impl LootData {
         })
     }
     fn item_matches(&self, p: &Value, stack: &LootStack) -> bool {
-        if !p["items"].is_null() && !self.item_in(&stack.item, &p["items"]) {
-            return false;
+        item_predicates::Reader {
+            data: Some(self),
+            sets: &|registry, set| self.holder_set(registry, set),
         }
-        if !int_bounds(&p["count"], stack.count) {
-            return false;
-        }
-        if p["predicates"].get("minecraft:map_id").is_some() && !stack.map {
-            return false;
-        }
-        if let Some(pattern) = p["predicates"].get("minecraft:custom_data") {
-            let data = stack
-                .components
-                .iter()
-                .rev()
-                .find(|(id, _)| id == "minecraft:custom_data")
-                .and_then(|(_, value)| value.clone());
-            let data = match &data {
-                Some(Tag::Compound(c)) => Some(c),
-                _ => None,
-            };
-            if !custom_data_matches(pattern, data) {
-                return false;
-            }
-        }
-        // EnchantmentsPredicate: every entry must hold.
-        if let Some(list) = p["predicates"]["minecraft:enchantments"].as_array() {
-            let data = self;
-            let ok = list.iter().all(|e| {
-                let levels = &e["levels"];
-                match &e["enchantments"] {
-                    Value::Null => stack
-                        .enchantments
-                        .iter()
-                        .any(|(_, l)| int_bounds(levels, *l)),
-                    set => data.holder_set("enchantment", set).iter().any(|name| {
-                        let level = item_level(stack, name);
-                        level != 0 && int_bounds(levels, level)
-                    }),
-                }
-            });
-            if !ok {
-                return false;
-            }
-        }
-        true
+        .item(p, stack)
     }
 }
 

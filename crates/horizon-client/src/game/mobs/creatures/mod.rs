@@ -10626,19 +10626,9 @@ pub(super) fn projectile_entity(kind: horizon_client::mobs::DamageKind) -> Optio
         _ => None,
     }
 }
-/// A Horizon item stack as a loot stack (id, count, damage, enchantments,
-/// and its custom data as SNBT for `minecraft:custom_data` predicates).
+/// A Horizon item stack as a loot stack: id, count, damage, enchantments,
+/// and the other components item predicates read.
 fn to_loot(stack: &ItemStack) -> horizon_world::loot::LootStack {
-    let components = stack
-        .custom_data()
-        .map(|data| {
-            (
-                "minecraft:custom_data".to_owned(),
-                Some(horizon_core::nbt::Tag::Compound(data.clone())),
-            )
-        })
-        .into_iter()
-        .collect();
     horizon_world::loot::LootStack {
         item: stack.item.to_string(),
         count: stack.count as i32,
@@ -10654,7 +10644,7 @@ fn to_loot(stack: &ItemStack) -> horizon_world::loot::LootStack {
         ominous_amplifier: None,
         stew_effects: Vec::new(),
         names: Vec::new(),
-        components,
+        components: horizon_client::mobs::drops::loot_components(stack),
     }
 }
 /// A generated loot stack as a Horizon item stack.
