@@ -1547,6 +1547,10 @@ impl Enchantments {
         } else {
             level
         };
+        // A list stands for `all_of` (`AllOfCondition.INLINE_CODEC`).
+        if let Value::Array(terms) = c {
+            return terms.iter().all(|t| self.condition(t, level, ctx, random));
+        }
         match c["type"].as_str().or(c["condition"].as_str()).unwrap_or("") {
             "minecraft:inverted" => !self.condition(&c["term"], level, ctx, random),
             "minecraft:all_of" => c["terms"]
@@ -1650,6 +1654,9 @@ impl Enchantments {
 
 /// Whether an effect's `requirements` need more than the enchantment's level and a random draw.
 fn asks_context(c: &Value) -> bool {
+    if let Value::Array(terms) = c {
+        return terms.iter().any(asks_context);
+    }
     match c["type"].as_str().or(c["condition"].as_str()) {
         Some("minecraft:random_chance") => false,
         Some("minecraft:inverted") => asks_context(&c["term"]),
@@ -2212,6 +2219,25 @@ pub mod tests {
             frost.description_text.component()["translate"],
             json!("enchantment.example.frost")
         );
+    }
+
+    /// `requirements` may be a list, all of which must hold.
+    #[test]
+    fn a_list_of_requirements_must_all_hold() {
+        let e = sample();
+        let chance = |chance: f32| json!({"type": "minecraft:random_chance", "chance": chance});
+        let mut random = LegacyRandom::new(1);
+        let mut holds = |c: Value| e.condition(&c, 1, &EffectContext::default(), &mut random);
+        assert!(holds(json!([chance(1.0), chance(1.0)])));
+        assert!(!holds(json!([chance(1.0), chance(0.0)])));
+        assert!(holds(
+            json!({"type": "minecraft:inverted", "term": [chance(0.0)]})
+        ));
+        // Item tooltips leave out an effect that asks about a victim, in a list too.
+        assert!(asks_context(
+            &json!([{"type": "minecraft:entity_properties"}])
+        ));
+        assert!(!asks_context(&json!([chance(0.5)])));
     }
 
     #[test]
