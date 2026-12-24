@@ -3558,6 +3558,57 @@ impl<R: RandomSource> LootContext<'_, R> {
                         }
                     }
                 }
+                // SetBookCoverFunction, SetWrittenBookPagesFunction and
+                // SetWritableBookPagesFunction: the fields they name, over the
+                // book content the stack already has.
+                k @ ("minecraft:set_book_cover"
+                | "minecraft:set_written_book_pages"
+                | "minecraft:set_writable_book_pages") => {
+                    use horizon_client_core::scoreboard::json_to_tag;
+                    use horizon_core::nbt::Tag;
+                    let writable = k == "minecraft:set_writable_book_pages";
+                    let id = if writable {
+                        "minecraft:writable_book_content"
+                    } else {
+                        "minecraft:written_book_content"
+                    };
+                    let mut content = crate::item_data::components_tag(0, stack.data())
+                        .and_then(|saved| match saved.get(id) {
+                            Some(Tag::Compound(map)) => Some(map.clone()),
+                            _ => None,
+                        })
+                        .unwrap_or_default();
+                    if k == "minecraft:set_book_cover" {
+                        for field in ["title", "author"] {
+                            if !f[field].is_null() {
+                                content.insert(field.into(), json_to_tag(&f[field]));
+                            }
+                        }
+                        if let Some(generation) = f["generation"].as_i64() {
+                            let generation = generation.clamp(0, 3) as i32;
+                            content.insert("generation".into(), Tag::Int(generation));
+                        }
+                    } else {
+                        let old = match content.remove(&"pages".into()) {
+                            Some(Tag::List(pages)) => pages,
+                            _ => Vec::new(),
+                        };
+                        let mut spec = f.clone();
+                        spec["values"] = f["pages"].clone();
+                        // `WritableBookContent.MAX_PAGES`; a written book has no limit.
+                        let max = if writable { 100 } else { usize::MAX };
+                        let pages = horizon_world::loot::list_operation_capped(
+                            &spec,
+                            old,
+                            max,
+                            json_to_tag,
+                        );
+                        content.insert("pages".into(), Tag::List(pages));
+                    }
+                    stack
+                        .data_mut()
+                        .set_loot_component(id, &Some(Tag::Compound(content)));
+                }
                 // SetContainerContents: the entries roll into the named
                 // container component of the output stack, replacing what
                 // it held (`ContainerComponentManipulator.setContents`).
@@ -6895,6 +6946,35 @@ mod tests {
         let data = drops[0].data().expect("components");
         assert_eq!(data.custom_name_plain().as_deref(), Some("Loot"));
         assert!(data.other("minecraft:custom_data").is_some(), "{data:?}");
+    }
+
+    /// `SetBookCoverFunction`, `SetWrittenBookPagesFunction` and
+    /// `SetWritableBookPagesFunction` keep what the others wrote.
+    #[test]
+    fn book_functions_write_the_rolled_book() {
+        let items = Items::for_tests(HashMap::new());
+        let props = horizon_world::chunk::BlockProperties::new();
+        let table = json!({"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:written_book",
+            "modifier":[
+                {"type":"minecraft:set_written_book_pages","mode":"replace_all","pages":["first"]},
+                {"type":"minecraft:set_book_cover","title":"Guide","author":"Ada","generation":1},
+                {"type":"minecraft:set_written_book_pages","mode":"append","pages":["second"]}]}]}]});
+        let drops = ctx(&items, None, &props, "").evaluate(&table, &mut LegacyRandom::new(1));
+        let data = drops[0].data().expect("components");
+        let book = data.written.as_ref().expect("a written book");
+        assert_eq!((&*book.title, &*book.author), ("Guide", "Ada"));
+        assert_eq!(book.generation, 1);
+        assert_eq!(book.pages, ["first", "second"]);
+
+        let table = json!({"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:writable_book",
+            "modifier":[
+                {"type":"minecraft:set_writable_book_pages","mode":"replace_all","pages":["a"]},
+                {"type":"minecraft:set_writable_book_pages","mode":"append","pages":["b"]}]}]}]});
+        let drops = ctx(&items, None, &props, "").evaluate(&table, &mut LegacyRandom::new(1));
+        assert_eq!(
+            drops[0].data().expect("components").writable_pages,
+            ["a", "b"]
+        );
     }
 
     /// `SetContainerContentsFunction` fills the named container component
