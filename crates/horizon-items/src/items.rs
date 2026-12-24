@@ -2724,6 +2724,16 @@ impl<R: RandomSource> LootContext<'_, R> {
                 .into_iter()
                 .flatten()
                 .all(|t| self.condition(t, random)),
+            "minecraft:int_value_check" => {
+                let value = Self::int_number(&c["value"], random);
+                horizon_world::loot::value_in_range(&c["test"], value, |v| {
+                    Self::int_number(v, random)
+                })
+            }
+            "minecraft:float_value_check" => {
+                let value = Self::number(&c["value"], random);
+                horizon_world::loot::value_in_range(&c["test"], value, |v| Self::number(v, random))
+            }
             "minecraft:random_chance" => random.next_float() < Self::number(&c["chance"], random),
             "minecraft:table_bonus" => {
                 // BonusLevelTableCondition: chances[min(level, len - 1)].
@@ -5762,6 +5772,36 @@ mod tests {
             roll(place("minecraft:desert", vec![])),
             Vec::<String>::new()
         );
+    }
+
+    /// `IntValueCheck` and `FloatValueCheck` test a number against a range.
+    #[test]
+    fn value_checks_test_their_range() {
+        let items = Items::for_tests(HashMap::new());
+        let props = horizon_world::chunk::BlockProperties::new();
+        for (condition, holds) in [
+            (
+                json!({"type":"minecraft:int_value_check","value":3,"test":3}),
+                true,
+            ),
+            (
+                json!({"type":"minecraft:int_value_check","value":3,"test":{"min":4}}),
+                false,
+            ),
+            (
+                json!({"type":"minecraft:float_value_check","value":0.5,"test":{"max":0.75}}),
+                true,
+            ),
+            (
+                json!({"type":"minecraft:float_value_check","value":0.5,"test":{"max":0.25}}),
+                false,
+            ),
+        ] {
+            let table = json!({"pools":[{"rolls":1,"condition":condition,
+                "entries":[{"type":"minecraft:item","name":"minecraft:stick"}]}]});
+            let drops = ctx(&items, None, &props, "").evaluate(&table, &mut LegacyRandom::new(1));
+            assert_eq!(!drops.is_empty(), holds, "{condition}");
+        }
     }
 
     #[test]
