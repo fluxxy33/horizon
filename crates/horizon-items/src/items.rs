@@ -3355,6 +3355,33 @@ impl<R: RandomSource> LootContext<'_, R> {
                             .set_other(BLOCK_STATE, Some(Tag::Compound(copied)));
                     }
                 }
+                // SetInstrumentFunction: one of the options becomes the item's
+                // `instrument` (a goat horn's tune).
+                "minecraft:set_instrument" => {
+                    let options: Vec<String> = match &f["options"] {
+                        Value::String(s) => match s.strip_prefix('#') {
+                            Some(tag) => self
+                                .items
+                                .instrument_tag_order
+                                .get(&loot_namespaced(tag))
+                                .cloned()
+                                .unwrap_or_default(),
+                            None => vec![s.clone()],
+                        },
+                        Value::Array(list) => list
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect(),
+                        _ => Vec::new(),
+                    };
+                    if !options.is_empty() {
+                        let pick = random.next_int_bound(options.len() as i32).unwrap_or(0);
+                        let id = loot_namespaced(&options[pick as usize]);
+                        let id = horizon_core::nbt::Tag::String(id.as_str().into());
+                        stack.data_mut().set_other("minecraft:instrument", Some(id));
+                    }
+                }
                 // ApplyExplosionDecay: each item survives with 1 / radius.
                 "minecraft:explosion_decay" => {
                     if let Some(radius) = self.explosion_radius {
@@ -6577,6 +6604,33 @@ mod tests {
         let got = answered(None).evaluate(&chance, &mut LegacyRandom::new(7));
         assert_eq!(&*got[0].item, "minecraft:apple");
         assert_eq!(reads.borrow()[1], ("minecraft:fortune".to_owned(), 0));
+    }
+
+    /// `SetInstrumentFunction` reads a tag, a list or one id.
+    #[test]
+    fn set_instrument_gives_a_horn_its_tune() {
+        use horizon_core::nbt::Tag;
+        let mut items = Items::for_tests(HashMap::new());
+        items.instrument_tag_order = HashMap::from([(
+            "minecraft:goat_horns".to_owned(),
+            vec!["minecraft:ponder_goat_horn".to_owned()],
+        )]);
+        let props = horizon_world::chunk::BlockProperties::new();
+        for options in [
+            json!("#minecraft:goat_horns"),
+            json!(["minecraft:ponder_goat_horn"]),
+            json!("minecraft:ponder_goat_horn"),
+        ] {
+            let table = json!({"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:goat_horn",
+            "modifier":{"type":"minecraft:set_instrument","options":options}}]}]});
+            let drops = ctx(&items, None, &props, "").evaluate(&table, &mut LegacyRandom::new(1));
+            assert_eq!(
+                drops[0]
+                    .data()
+                    .and_then(|d| d.other("minecraft:instrument")),
+                Some(&Tag::String("minecraft:ponder_goat_horn".into()))
+            );
+        }
     }
 
     /// A mod can answer any level, and it counts as `MAX_LOOT_LEVEL`: no
