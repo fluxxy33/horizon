@@ -2991,6 +2991,17 @@ impl<'a, R: RandomSource> Context<'a, '_, R> {
                         Some(self.int(v))
                     })
                 }
+                // BonusLevelTableCondition: `chances[min(level, len - 1)]`, at level 0
+                // when the roll has no tool.
+                "minecraft:table_bonus" => {
+                    let enchantment = loot_id(c["enchantment"].as_str().unwrap_or(""));
+                    let tool = self.query.tool.as_ref();
+                    let level = tool.map_or(0, |tool| item_level(tool, &enchantment));
+                    let chances = c["chances"].as_array().map_or(&[][..], Vec::as_slice);
+                    let at = (level.max(0) as usize).min(chances.len().saturating_sub(1));
+                    let chance = chances.get(at).and_then(Value::as_f64).unwrap_or(0.) as f32;
+                    self.random.next_float() < chance
+                }
                 // `EnchantmentActiveCheck.test`: the ENCHANTMENT_ACTIVE
                 // parameter, absent from every loot context vanilla builds
                 // (only `Enchantment.locationContext` sets it), and absent
@@ -6741,6 +6752,33 @@ mod native_kinds_tests {
             origin: Some([x, 64.0, 0.5]),
             ..LootPlace::default()
         }
+    }
+
+    /// `BonusLevelTableCondition`: the tool's level picks the chance, its last entry for
+    /// a higher level and its first without a tool.
+    #[test]
+    fn table_bonus_picks_its_chance_by_the_tools_level() {
+        let condition = |chances: &str| {
+            format!(
+                r#"{{"pools":[{{"rolls":1,"condition":{{"type":"minecraft:table_bonus","enchantment":"minecraft:fortune","chances":{chances}}},"entries":[{{"type":"minecraft:item","name":"minecraft:stick"}}]}}]}}"#
+            )
+        };
+        let drops = |chances: &str, level: Option<i32>| {
+            let tool = level.map(|level| {
+                let mut tool = LootStack::new("minecraft:shears");
+                tool.enchantments = vec![("minecraft:fortune".to_owned(), level)];
+                tool
+            });
+            let query = std::rc::Rc::new(query::LootQuery::new(None, tool));
+            let data = table("table_bonus", &condition(chances));
+            query::with_query(query, || {
+                data.roll("minecraft:test", &mut LegacyRandom::new(1), 0.0, None, None)
+                    .len()
+            })
+        };
+        assert_eq!(drops("[1.0, 0.0]", None), 1);
+        assert_eq!(drops("[1.0, 0.0]", Some(1)), 0);
+        assert_eq!(drops("[0.0, 0.0, 1.0]", Some(5)), 1);
     }
 
     /// A roll sees the innermost place set around it; the outer one is back
