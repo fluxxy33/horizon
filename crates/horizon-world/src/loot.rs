@@ -1651,7 +1651,7 @@ fn int_value(v: &Value) -> Option<i64> {
 mod loot_conditions;
 use loot_conditions::{overlay_map, overlay_recipes};
 mod predicates;
-pub use predicates::load_predicates;
+pub use predicates::{load_item_modifiers, load_predicates};
 
 /// Loot tables by id. Each is kept as its JSON text and read into a [`Value`]
 /// the first time it is rolled: of vanilla's ~1,450 tables a game rolls a

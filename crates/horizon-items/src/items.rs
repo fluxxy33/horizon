@@ -618,6 +618,8 @@ pub struct Items {
     /// `Registries.PREDICATE`: what a table's string condition names, which a
     /// pack replaces or adds to (`LootItemCondition.CODEC`).
     predicates: Arc<HashMap<String, Value>>,
+    /// `Registries.ITEM_MODIFIER`: what a table's string function names.
+    item_modifiers: Arc<HashMap<String, Value>>,
     /// The `jukebox_song` registry.
     pub songs: HashMap<String, Song>,
     /// The `instrument` registry (goat horns).
@@ -1407,6 +1409,7 @@ impl Items {
         let global_loot_modifiers =
             horizon_world::loot::load_global_loot_modifiers(root, overlay, &loot);
         let predicates = horizon_world::loot::load_predicates(root, overlay)?;
+        let item_modifiers = horizon_world::loot::load_item_modifiers(root, overlay)?;
         let registry_order = registry_order(root, &order);
         let enchantments = Arc::new(crate::enchant::Enchantments::load_with(
             root, overlay, defaults,
@@ -1443,6 +1446,7 @@ impl Items {
             loot,
             global_loot_modifiers,
             predicates: Arc::new(predicates),
+            item_modifiers: Arc::new(item_modifiers),
             songs: load_songs(root, overlay),
             instruments: load_instruments(root, overlay),
             instrument_tag_order: load_tag_lists(root, "instrument", overlay)?,
@@ -1548,6 +1552,7 @@ impl Items {
             loot: Default::default(),
             global_loot_modifiers: Default::default(),
             predicates: Default::default(),
+            item_modifiers: Default::default(),
             songs: HashMap::new(),
             instruments: HashMap::new(),
             instrument_tag_order: HashMap::new(),
@@ -3234,10 +3239,21 @@ impl<R: RandomSource> LootContext<'_, R> {
     fn modifiers(&self, m: &Value, stack: &mut ItemStack, random: &mut R) -> bool {
         let list: Vec<&Value> = match m {
             Value::Array(a) => a.iter().collect(),
-            Value::Object(_) => vec![m],
+            Value::Object(_) | Value::String(_) => vec![m],
             _ => return false,
         };
         for f in list {
+            // A string names an item modifier (`LootItemFunction.CODEC`).
+            if let Value::String(id) = f {
+                let id = loot_namespaced(id);
+                if let Some(named) = self.items.item_modifiers.get(&id)
+                    && let Some(_active) = horizon_world::loot::nesting::follow("modifier", &id)
+                    && self.modifiers(named, stack, random)
+                {
+                    return true;
+                }
+                continue;
+            }
             if !self.conditions(f, random) {
                 continue;
             }
@@ -6489,6 +6505,33 @@ mod tests {
             context.evaluate(&squared, &mut LegacyRandom::new(7)).len(),
             1
         );
+    }
+
+    /// A string in a table's modifiers runs the item modifier it names; one
+    /// that names itself stops, and a missing one changes nothing.
+    #[test]
+    fn a_table_runs_the_item_modifiers_it_names() {
+        let mut items = Items::for_tests(HashMap::new());
+        items.item_modifiers = Arc::new(HashMap::from([
+            (
+                "test:three".to_owned(),
+                json!([{"type":"minecraft:set_count","count":3}]),
+            ),
+            (
+                "test:loop".to_owned(),
+                json!([{"type":"minecraft:set_count","count":1,"add":true}, "test:loop"]),
+            ),
+        ]));
+        let props = horizon_world::chunk::BlockProperties::new();
+        for (modifier, expected) in [
+            (json!("test:three"), 3),
+            (json!(["test:three", "test:loop", "test:missing"]), 4),
+        ] {
+            let table = json!({"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:stick",
+            "modifier":modifier}]}]});
+            let drops = ctx(&items, None, &props, "").evaluate(&table, &mut LegacyRandom::new(1));
+            assert_eq!(drops[0].count, expected);
+        }
     }
 
     #[test]

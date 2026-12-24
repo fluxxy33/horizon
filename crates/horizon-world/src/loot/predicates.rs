@@ -15,8 +15,25 @@ use std::path::Path;
 /// top pack's file for an id replaces the rest, as
 /// `SimpleJsonResourceReloadListener` sees one resource per id.
 pub fn load_predicates(root: &Path, overlay: &PackOverlay) -> io::Result<HashMap<String, Value>> {
-    let mut predicates = HashMap::new();
-    load_kind(&root.join("data"), "predicate", &mut predicates, overlay)?;
-    overlay_map(overlay, "predicate", &mut predicates);
-    Ok(predicates)
+    load_registry(root, overlay, "predicate")
+}
+
+/// Every item modifier id (`mypack:shiny`) of `Registries.ITEM_MODIFIER`,
+/// which a loot function's string form names, read as the predicates are.
+pub fn load_item_modifiers(
+    root: &Path,
+    overlay: &PackOverlay,
+) -> io::Result<HashMap<String, Value>> {
+    load_registry(root, overlay, "item_modifier")
+}
+
+fn load_registry(
+    root: &Path,
+    overlay: &PackOverlay,
+    kind: &str,
+) -> io::Result<HashMap<String, Value>> {
+    let mut entries = HashMap::new();
+    load_kind(&root.join("data"), kind, &mut entries, overlay)?;
+    overlay_map(overlay, kind, &mut entries);
+    Ok(entries)
 }

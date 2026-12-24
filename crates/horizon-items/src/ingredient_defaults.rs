@@ -39,6 +39,7 @@ impl Items {
             loot: Default::default(),
             global_loot_modifiers: Default::default(),
             predicates: Default::default(),
+            item_modifiers: Default::default(),
             songs: HashMap::new(),
             instruments: HashMap::new(),
             instrument_tag_order: load_tag_lists(root, "instrument", overlay)?,
