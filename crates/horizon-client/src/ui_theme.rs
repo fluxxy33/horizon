@@ -965,17 +965,40 @@ fn draw_boot_at(atlas: &HudAtlas, batch: &mut HudBatch, t: f32) {
             alpha(mix(BOOT_GLOW, 0x9BA1A6, tag), tag),
             "Rust based minecraft client",
         );
+        let made_by = boot_credit(atlas);
         let credit = micro();
         ui.text_centered(
             Face::Mono,
             credit,
             ui.w / 2.0,
             ui.h - credit * 3.0,
-            alpha(0x6B7176, tag),
-            "Animation by Fluxxy",
+            alpha(0x7A8086, tag),
+            &made_by,
         );
     }
     ui.finish();
+}
+
+/// Who made the boot animation.
+const BOOT_AUTHOR: &str = "Fluxxy";
+
+/// The credit under the boot animation, in the player's language. No pack font is loaded this
+/// early: a language Geist can't write gets the name alone instead of missing-glyph boxes.
+fn boot_credit(atlas: &HudAtlas) -> String {
+    let credit = crate::lang::tr("horizon.boot.credit", &[&BOOT_AUTHOR]);
+    let writable = with_cache(atlas, |c| {
+        c.fonts.as_ref().is_none_or(|fonts| {
+            let font = fonts.face(Face::Mono);
+            credit
+                .chars()
+                .all(|ch| ch.is_whitespace() || font.glyph_id(ch).0 != 0)
+        })
+    });
+    if writable {
+        credit
+    } else {
+        BOOT_AUTHOR.to_owned()
+    }
 }
 
 /// The vanilla sound under the boot animation: the beacon powering up.
@@ -1101,6 +1124,22 @@ mod tests {
             ((min + max) / 2.0 - w / 2.0).abs() < 1.0,
             "the wordmark is centred"
         );
+        reset_atlas();
+    }
+
+    #[test]
+    fn the_boot_credit_is_translated_where_the_boot_font_can_write_it() {
+        reset_atlas();
+        let atlas = HudAtlas::boot();
+        for (code, template, shown) in [
+            ("fr_fr", "Animation par %s", "Animation par Fluxxy"),
+            ("ja_jp", "アニメーション: %s", "Fluxxy"),
+        ] {
+            let entry = ("horizon.boot.credit".to_owned(), template.to_owned());
+            let language = crate::lang::Language::of(code, [entry]);
+            let (credit, _) = crate::lang::scoped(language, || boot_credit(&atlas));
+            assert_eq!(credit, shown, "{code}");
+        }
         reset_atlas();
     }
 

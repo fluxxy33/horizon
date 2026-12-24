@@ -941,6 +941,7 @@
   "horizon.studio.replay.speed.usage": "Utilisation : /studio replay speed <MULTIPLICATEUR>",
   "horizon.studio.replay.status": "Replay Studio : %s / %s ms (%s%%), vitesse %s×, en pause %s, terminé %s",
   "horizon.studio.replay.usage": "Utilisation : /studio replay <open CHEMIN|pause|resume|speed MULTIPLICATEUR|seek MS|status|close>",
+  "horizon.boot.credit": "Animation par %s",
   "horizon.title.not_affiliated": "Non affilié à Mojang ou à Microsoft",
   "key.emote": "Roue des emotes",
   "horizon.options.block_vibration": "Retour haptique de Bedrock",
