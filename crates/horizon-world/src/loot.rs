@@ -3005,7 +3005,8 @@ impl<R: RandomSource> Context<'_, R> {
                     let e = &data.enchantments[options[pick]];
                     let level = next_int(&mut self.random, 1, e.max_level);
                     if book {
-                        stack.item = "minecraft:enchanted_book".into();
+                        // A new stack: one book, without the old components.
+                        stack = LootStack::new("minecraft:enchanted_book");
                     }
                     enchant(&mut stack, &e.name, level);
                 }
@@ -3022,7 +3023,8 @@ impl<R: RandomSource> Context<'_, R> {
                 };
                 let chosen = self.select_enchantments(&stack.item, cost, &source);
                 if stack.item == "minecraft:book" {
-                    stack.item = "minecraft:enchanted_book".into();
+                    // `EnchantmentHelper.enchantItem` starts a new stack.
+                    stack = LootStack::new("minecraft:enchanted_book");
                 }
                 for (i, level) in chosen {
                     enchant(&mut stack, &data.enchantments[i].name, level);
@@ -6231,6 +6233,36 @@ mod native_kinds_tests {
         let slots = roll_slots("modify_hole", 0);
         assert_eq!(slots.len(), 1);
         assert_eq!(slots[0].get("slot"), Some(&Tag::Int(2)));
+    }
+
+    /// Enchanting books makes one new enchanted book, however many there were.
+    #[test]
+    fn enchanting_a_stack_of_books_gives_one_enchanted_book() {
+        for function in [
+            r#"{"type":"minecraft:enchant_randomly"}"#,
+            r#"{"type":"minecraft:enchant_with_levels","levels":30}"#,
+        ] {
+            let json = format!(
+                r#"{{"pools":[{{"rolls":1,"entries":[{{"type":"minecraft:item","name":"minecraft:book","modifier":[{{"type":"minecraft:set_count","count":5}},{{"type":"minecraft:set_components","components":{{"minecraft:rarity":"epic"}}}},{function}]}}]}}]}}"#
+            );
+            let mut data = table("enchanted_books", &json);
+            data.enchantments = vec![Enchantment {
+                name: "minecraft:mending".into(),
+                supported: Value::Null,
+                primary: None,
+                exclusive: Value::Null,
+                max_level: 1,
+                weight: 1,
+                min_cost: (0, 0),
+                max_cost: (100, 0),
+                slots: vec![],
+                effects: Value::Null,
+            }];
+            let drops = data.roll("minecraft:test", &mut LegacyRandom::new(1), 0.0, None, None);
+            assert_eq!(drops.len(), 1);
+            assert_eq!(drops[0].item, "minecraft:enchanted_book");
+            assert_eq!((drops[0].count, drops[0].components.len()), (1, 0));
+        }
     }
 
     /// `SetContainerLootTableFunction` and `FillPlayerHeadFunction`.
