@@ -1467,6 +1467,22 @@ fn loot_stack_template(stack: &LootStack) -> Tag {
     Tag::compound(fields)
 }
 
+/// `EnchantmentValueEffect.process` for an `equipment_drops` effect. The random
+/// `remove_binomial` counts whole units, so it leaves a chance below 1 alone.
+fn drop_chance_effect(effect: &Value, level: i32, chance: f32) -> f32 {
+    match effect["type"].as_str().unwrap_or("") {
+        "minecraft:add" => chance + level_value(&effect["value"], level),
+        "minecraft:multiply" => chance * level_value(&effect["factor"], level),
+        "minecraft:set" => level_value(&effect["value"], level),
+        "minecraft:all_of" => effect["effects"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .fold(chance, |chance, e| drop_chance_effect(e, level, chance)),
+        _ => chance,
+    }
+}
+
 impl LootStack {
     /// The stack's component patch as saved: the modelled fields, then the patch over them.
     pub fn patch(&self) -> horizon_core::nbt::Compound {
@@ -2729,13 +2745,7 @@ impl<'a, R: RandomSource> Context<'a, '_, R> {
                     {
                         continue;
                     }
-                    let value = level_value(&effect["effect"]["value"], *level);
-                    *chance = match effect["effect"]["type"].as_str().unwrap_or("") {
-                        "minecraft:add" => *chance + value,
-                        "minecraft:multiply" => *chance * value,
-                        "minecraft:set" => value,
-                        _ => *chance,
-                    };
+                    *chance = drop_chance_effect(&effect["effect"], *level, *chance);
                 }
             }
         }
@@ -7763,6 +7773,39 @@ mod damage_context_tests {
         assert_eq!(chance(&data, Some([0.5, 64.0, 0.5])), 0.75);
         assert_eq!(chance(&data, Some([0.5, 0.0, 0.5])), 0.25);
         assert_eq!(chance(&data, None), 0.25);
+    }
+
+    /// A `multiply` effect reads its `factor`, and `all_of` runs each effect in turn:
+    /// 0.25 times 1 + level, then plus 0.125.
+    #[test]
+    fn equipment_drops_multiply_by_the_factor() {
+        let mut data = data();
+        let enchantment = data
+            .enchantments
+            .iter_mut()
+            .find(|e| e.name == "minecraft:test_drop")
+            .unwrap();
+        enchantment.effects = serde_json::json!({"minecraft:equipment_drops": [{
+            "enchanted": "attacker",
+            "effect": {"type": "minecraft:all_of", "effects": [
+                {"type": "minecraft:multiply", "factor":
+                    {"type": "minecraft:linear", "base": 2.0, "per_level_above_first": 1.0}},
+                {"type": "minecraft:add", "value": 0.125},
+            ]},
+        }]});
+        let mut sword = LootStack::new("minecraft:diamond_sword");
+        sword.enchantments = vec![("minecraft:test_drop".to_owned(), 2)];
+        let mut attacker = LootEntity::new("minecraft:player");
+        attacker.equipment = vec![("mainhand".to_owned(), sword)];
+        let params = EntityLootParams {
+            this: LootEntity::new("minecraft:zombie"),
+            damage: Some(LootDamage {
+                source: Some(attacker),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(data.equipment_drop_chance(&params, 0.25), 0.875);
     }
 
     /// A `time_check` bound of `enchantment_level` in an equipment-drop
