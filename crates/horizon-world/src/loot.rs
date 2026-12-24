@@ -6644,6 +6644,36 @@ mod native_kinds_tests {
         }
     }
 
+    /// `EntityExactComponentsPredicate`: an entity's whole custom data and a villager's
+    /// type are compared, not only animal variants.
+    #[test]
+    fn an_entity_predicate_compares_custom_data_and_villager_type() {
+        let data = table("entity_components", r#"{"pools":[]}"#);
+        let mut villager = LootEntity::new("minecraft:villager");
+        villager.villager_variant = Some("minecraft:desert".into());
+        villager.custom_data = Some(Tag::compound([("boss", Tag::Int(1))]));
+        let holds = |components: Value| {
+            data.entity_matches(
+                &serde_json::json!({ "minecraft:components": components }),
+                Some(&villager),
+            )
+        };
+        assert!(holds(
+            serde_json::json!({"minecraft:villager/variant": "desert"})
+        ));
+        assert!(!holds(
+            serde_json::json!({"minecraft:villager/variant": "minecraft:snow"})
+        ));
+        assert!(holds(
+            serde_json::json!({"minecraft:custom_data": "{boss:1}"})
+        ));
+        // A byte is not an int, and a part is not the whole.
+        assert!(!holds(
+            serde_json::json!({"minecraft:custom_data": "{boss:1b}"})
+        ));
+        assert!(!holds(serde_json::json!({"minecraft:custom_data": "{}"})));
+    }
+
     #[test]
     fn an_unknown_minecraft_function_is_skipped() {
         let data = table(
@@ -7637,6 +7667,14 @@ impl LootData {
                 }
                 "minecraft:chicken/variant" => {
                     e.chicken_variant.is_some() && want.as_str() == e.chicken_variant.as_deref()
+                }
+                "minecraft:villager/variant" => e
+                    .villager_variant
+                    .as_deref()
+                    .is_some_and(|have| want.as_str().is_some_and(|want| same_id(want, have))),
+                // `CustomData.equals`: the whole compound, its number types included.
+                "minecraft:custom_data" => {
+                    e.custom_data.is_some() && nbt_predicate_tag(want) == e.custom_data
                 }
                 _ => false,
             }),
