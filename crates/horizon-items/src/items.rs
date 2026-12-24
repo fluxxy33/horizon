@@ -3423,13 +3423,11 @@ impl<R: RandomSource> LootContext<'_, R> {
                     stack.enchant(&id, level);
                 }
                 "minecraft:limit_count" => {
-                    let limit = &f["limit"];
-                    if let Some(min) = limit["min"].as_i64() {
-                        stack.count = stack.count.max(min as u32);
-                    }
-                    if let Some(max) = limit["max"].as_i64() {
-                        stack.count = stack.count.min(max as u32);
-                    }
+                    let count =
+                        horizon_world::loot::limited_count(&f["limit"], stack.count as i32, |v| {
+                            Self::int_number(v, random)
+                        });
+                    stack.count = count.max(0) as u32;
                 }
                 // SetNameFunction.run: the component the target names
                 // (custom_name by default), set as a chest's roll sets it. As in
@@ -6667,6 +6665,30 @@ mod tests {
         let drops = ctx(&items, None, &props, "").evaluate(&apple, &mut LegacyRandom::new(1));
         let saved = crate::item_data::encode_components(&drops[0]).expect("components");
         assert!(saved.get("!minecraft:food").is_some());
+    }
+
+    /// `LimitCount`: one number is both bounds, and a bound may be a provider.
+    #[test]
+    fn limit_count_reads_exact_and_provider_bounds() {
+        let items = Items::for_tests(HashMap::new());
+        let props = horizon_world::chunk::BlockProperties::new();
+        let constant = |n: i32| json!({"type":"minecraft:constant","value":n});
+        for (limit, expected) in [
+            (json!(3), 3),
+            (json!(12), 12),
+            (json!({"max": constant(4)}), 4),
+            (json!({"min": constant(11)}), 11),
+            (json!({"min": 1, "max": 20}), 10),
+            (json!({"max": -1}), 0),
+        ] {
+            let table = json!({"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:stick",
+            "modifier":[
+                {"type":"minecraft:set_count","count":10},
+                {"type":"minecraft:limit_count","limit":limit}]}]}]});
+            let drops = ctx(&items, None, &props, "").evaluate(&table, &mut LegacyRandom::new(1));
+            let count: u32 = drops.iter().map(|s| s.count).sum();
+            assert_eq!(count, expected, "{limit}");
+        }
     }
 
     /// `SetAttributesFunction`: a modifier replaces the entry with its
