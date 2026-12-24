@@ -2647,7 +2647,8 @@ impl<R: RandomSource> LootContext<'_, R> {
                     }
                 }
                 "minecraft:binomial" => {
-                    let n = Self::number(o.get("n").unwrap_or(&Value::Null), random) as u32;
+                    // `n` is an int provider: its uniform reaches both ends.
+                    let n = Self::int_number(o.get("n").unwrap_or(&Value::Null), random);
                     let p = Self::number(o.get("p").unwrap_or(&Value::Null), random);
                     (0..n).filter(|_| random.next_float() < p).count() as f32
                 }
@@ -2724,7 +2725,11 @@ impl<R: RandomSource> LootContext<'_, R> {
                 .into_iter()
                 .flatten()
                 .all(|t| self.condition(t, random)),
-            "minecraft:random_chance" => random.next_float() < Self::number(&c["chance"], random),
+            "minecraft:random_chance" => {
+                // The chance is drawn before the roll it is compared with.
+                let chance = Self::number(&c["chance"], random);
+                random.next_float() < chance
+            }
             "minecraft:table_bonus" => {
                 // BonusLevelTableCondition: chances[min(level, len - 1)].
                 let level =
@@ -7341,6 +7346,37 @@ mod tests {
         );
         assert_eq!(remainder(&modded, "minecraft:bowl"), None);
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// `LootItemRandomChanceCondition.test` draws its chance, then the roll;
+    /// `BinomialDistributionGenerator` takes `n` from an int provider.
+    #[test]
+    fn number_providers_draw_in_vanillas_order() {
+        let items = Items::for_tests(HashMap::new());
+        let props = horizon_world::chunk::BlockProperties::new();
+        let chance = json!({"pools":[{"rolls":1,
+            "condition":{"type":"minecraft:random_chance",
+                "chance":{"type":"minecraft:uniform","min":0.0,"max":1.0}},
+            "entries":[{"type":"minecraft:item","name":"minecraft:stick"}]}]});
+        let count = json!({"pools":[{"rolls":1,"entries":[{"type":"minecraft:item",
+            "name":"minecraft:stick","modifier":{"type":"minecraft:set_count","count":
+                {"type":"minecraft:binomial","p":1.0,
+                    "n":{"type":"minecraft:uniform","min":1,"max":2}}}}]}]});
+        for seed in 0..32 {
+            let mut draws = LegacyRandom::new(seed);
+            let wanted = draws.next_float();
+            let drops =
+                ctx(&items, None, &props, "").evaluate(&chance, &mut LegacyRandom::new(seed));
+            assert_eq!(
+                !drops.is_empty(),
+                draws.next_float() < wanted,
+                "seed {seed}"
+            );
+            let wanted = 1 + LegacyRandom::new(seed).next_int_bound(2).unwrap() as u32;
+            let drops =
+                ctx(&items, None, &props, "").evaluate(&count, &mut LegacyRandom::new(seed));
+            assert_eq!(drops[0].count, wanted, "seed {seed}");
+        }
     }
 
     /// A content root's templates make the mods' items what they copy (`ItemInfo::is`).
