@@ -111,7 +111,7 @@ CopyNameFunction.run	missing		minor: no vanilla loot table uses copy_name
 EnchantedCountIncreaseFunction.run	port	crates/horizon-world/src/loot.rs::Context::run	enchanted_count_increase arm
 EnchantedCountIncreaseFunction.Builder.build	skip:java		builder
 FillPlayerHead.run	missing		minor: no vanilla loot table uses fill_player_head
-FilteredFunction.run	port	crates/horizon-world/src/loot.rs::Context::run	filtered arm
+FilteredFunction.run	port	crates/horizon-world/src/loot.rs::Context::run	filtered arm; the block, gift and barter engine runs it in `crates/horizon-items/src/items.rs::LootContext::modifiers`
 FilteredFunction.Builder.build	skip:java		builder
 FunctionUserBuilder	skip:java		builder interface (apply, buildFunction)
 LimitCount.run	port	crates/horizon-world/src/loot.rs::Context::run	gap: minor: limit_count arm reads literal min and max only
