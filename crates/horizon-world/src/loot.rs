@@ -2884,6 +2884,9 @@ impl<R: RandomSource> Context<'_, R> {
                     let chance = self.float(&c["chance"]);
                     self.random.next_float() < chance
                 }
+                // ExplosionCondition: no roll of this engine carries an
+                // EXPLOSION_RADIUS, and without one it always holds.
+                "minecraft:survives_explosion" => true,
                 "minecraft:location_check" => self.location_matches(c),
                 // `EnchantmentActiveCheck.test`: the ENCHANTMENT_ACTIVE
                 // parameter, absent from every loot context vanilla builds
@@ -6495,6 +6498,22 @@ mod native_kinds_tests {
                 .is_some_and(|p| VANILLA_POTIONS.contains(&p)),
             "{:?}",
             items[0].potion
+        );
+    }
+
+    /// `ExplosionCondition` holds where no explosion decays the loot.
+    #[test]
+    fn survives_explosion_holds_without_an_explosion() {
+        let data = table(
+            "survives",
+            r#"{"pools":[{"rolls":1,"condition":{"type":"minecraft:survives_explosion"},
+                "entries":[{"type":"minecraft:item","name":"minecraft:stone"}]}]}"#,
+        );
+        let mut random = LegacyRandom::new(1);
+        assert_eq!(
+            data.roll("minecraft:test", &mut random, 0.0, None, None)
+                .len(),
+            1
         );
     }
 
