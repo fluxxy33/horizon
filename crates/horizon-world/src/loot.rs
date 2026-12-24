@@ -314,6 +314,45 @@ pub fn current_native_loot_place() -> Option<Arc<LootPlace>> {
     NATIVE_LOOT_PLACE.with(|p| p.borrow().clone())
 }
 
+/// `WeatherCheck.test` and `TimeCheck.test` against the level the roll happens
+/// in, for both loot evaluators: None for another condition. A roll with no
+/// level fails them. `int` draws a time bound's number provider.
+pub fn level_condition(c: &Value, mut int: impl FnMut(&Value) -> i32) -> Option<bool> {
+    let kind = c["type"].as_str()?;
+    if !matches!(kind, "minecraft:weather_check" | "minecraft:time_check") {
+        return None;
+    }
+    let place = current_native_loot_place();
+    let Some(level) = place.as_ref().and_then(|p| p.level.as_ref()) else {
+        return Some(false);
+    };
+    if kind == "minecraft:weather_check" {
+        let is = |field: &str, now: bool| c[field].as_bool().is_none_or(|want| want == now);
+        return Some(is("raining", level.raining) && is("thundering", level.thundering));
+    }
+    // shortcut: only the clock the level itself runs on is captured; carry the
+    // others in `LootLevel` when a table needs one across dimensions.
+    let own = if level.dimension == "minecraft:the_end" {
+        "minecraft:the_end"
+    } else {
+        "minecraft:overworld"
+    };
+    if (c["clock"].as_str()).is_some_and(|id| crate::datafix::dynamic::namespaced(id) != own) {
+        return Some(false);
+    }
+    let time = match c["period"].as_i64() {
+        Some(period) if period > 0 => level.day_time % period,
+        _ => level.day_time,
+    };
+    let range = &c["value"];
+    Some(if range.is_number() || range.get("type").is_some() {
+        time == i64::from(int(range))
+    } else {
+        (range["min"].is_null() || time >= i64::from(int(&range["min"])))
+            && (range["max"].is_null() || time <= i64::from(int(&range["max"])))
+    })
+}
+
 /// One generated item stack.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LootStack {
@@ -2800,6 +2839,9 @@ impl<R: RandomSource> Context<'_, R> {
                 crate::native_load_hooks::item_ability_default(item, ability, self.data)
             })
         {
+            return holds;
+        }
+        if let Some(holds) = level_condition(c, |v| self.int(v)) {
             return holds;
         }
         let data = self.data;
@@ -6613,6 +6655,33 @@ mod native_kinds_tests {
         });
         assert!(panicked.is_err());
         assert_eq!(current_native_loot_place(), None);
+    }
+
+    /// `WeatherCheck` reads the level a chest is opened in, and fails with none.
+    #[test]
+    fn a_weather_check_reads_the_level_of_the_roll() {
+        let data = table(
+            "weather",
+            r#"{"pools":[{"rolls":1,"condition":{"type":"minecraft:weather_check","raining":true},
+                "entries":[{"type":"minecraft:item","name":"minecraft:stone"}]}]}"#,
+        );
+        let drops = |level: Option<LootLevel>| {
+            let place = LootPlace {
+                level,
+                ..LootPlace::default()
+            };
+            with_native_loot_place(place, || {
+                data.roll("minecraft:test", &mut LegacyRandom::new(1), 0.0, None, None)
+                    .len()
+            })
+        };
+        let weather = |raining| LootLevel {
+            raining,
+            ..LootLevel::default()
+        };
+        assert_eq!(drops(Some(weather(true))), 1);
+        assert_eq!(drops(Some(weather(false))), 0);
+        assert_eq!(drops(None), 0);
     }
 
     /// A place changes nothing a table rolls: the same items, and the random

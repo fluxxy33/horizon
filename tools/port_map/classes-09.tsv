@@ -40,8 +40,8 @@ MatchBlock.blockMatches	skip:java		static builder
 MatchBlock.getReferencedContextParams	skip:data		validation metadata for context params
 MatchBlock.test	port	crates/horizon-items/src/items.rs::LootContext::condition	match_block arm: block id, state and property ranges, and the block entity collected `components` via loot.rs::LootPlace.block_entity_components; gap: minor: the block-entity `nbt` and the `predicates` map are not read
 MatchTool.test	port	crates/horizon-items/src/items.rs::LootContext::condition	match_tool arm: item ids and tags, enchantment level ranges and the custom_data predicate; other ItemPredicate parts are not read
-TimeCheck	missing		no `time_check` arm in `loot.rs::condition`; no vanilla data file uses it, so only a datapack reaches it
-WeatherCheck.test	port	crates/horizon-client/src/advancements.rs::conditions	named command predicates compare both optional fields against Game View's effective weather; channeling remains a separate thunder-only caller
+TimeCheck	port	crates/horizon-world/src/loot.rs::level_condition	time_check for both loot engines, on the clock of the level the roll happens in; gap: minor: another level's clock is not captured, so such a check fails
+WeatherCheck.test	port	crates/horizon-client/src/advancements.rs::conditions	named command predicates compare both optional fields against Game View's effective weather; channeling remains a separate thunder-only caller; loot tables read it in `crates/horizon-world/src/loot.rs::level_condition`
 NbtProviders	skip:data		registry bootstrap
 AggregateProvider	skip:java		codec only
 BinaryProvider.mapCodec	skip:java		codec

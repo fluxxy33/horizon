@@ -2700,6 +2700,11 @@ impl<R: RandomSource> LootContext<'_, R> {
         if let Some(holds) = self.stock_condition(c) {
             return holds;
         }
+        if let Some(holds) =
+            horizon_world::loot::level_condition(c, |v| Self::int_number(v, random))
+        {
+            return holds;
+        }
         let (kind, c) = match c {
             Value::Null => return true,
             Value::Array(list) => return list.iter().all(|c| self.condition(c, random)),
@@ -6090,6 +6095,43 @@ mod tests {
             location: None,
             keep_empty: false,
         }
+    }
+
+    /// `WeatherCheck` and `TimeCheck` read the level the block broke in.
+    #[test]
+    fn weather_and_time_checks_read_the_captured_level() {
+        let items = Items::for_tests(HashMap::new());
+        let props = horizon_world::chunk::BlockProperties::new();
+        let holds = |condition: &Value, raining: bool, day_time: i64| {
+            let table = json!({"pools":[{"rolls":1,"condition":condition,
+                "entries":[{"type":"minecraft:item","name":"minecraft:stick"}]}]});
+            let place = horizon_world::loot::LootPlace {
+                level: Some(horizon_world::loot::LootLevel {
+                    dimension: "minecraft:overworld".to_owned(),
+                    raining,
+                    day_time,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            horizon_world::loot::with_native_loot_place(place, || {
+                !ctx(&items, None, &props, "")
+                    .evaluate(&table, &mut LegacyRandom::new(1))
+                    .is_empty()
+            })
+        };
+        let rain = json!({"type":"minecraft:weather_check","raining":true});
+        assert!(holds(&rain, true, 0));
+        assert!(!holds(&rain, false, 0));
+        let night = json!({"type":"minecraft:time_check","clock":"minecraft:overworld",
+            "period":24000,"value":{"min":13000,"max":23000}});
+        assert!(holds(&night, false, 24000 * 5 + 18000));
+        assert!(!holds(&night, false, 24000 * 5 + 6000));
+        let total = json!({"type":"minecraft:time_check","clock":"minecraft:overworld",
+            "value":{"min":48000}});
+        assert!(holds(&total, false, 50000));
+        let end = json!({"type":"minecraft:time_check","clock":"minecraft:the_end","value":{}});
+        assert!(!holds(&end, false, 0));
     }
 
     /// A mod's kind nobody claims fails; a reference by name isn't a kind,
