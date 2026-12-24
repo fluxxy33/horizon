@@ -1834,6 +1834,14 @@ fn value_effect_bounds(effect: &Value, level: u32, value: (f32, f32)) -> (f32, f
             (lo + c, hi + c)
         }
         "minecraft:multiply" => span(level_value(&effect["factor"], level)),
+        "minecraft:exponential" => {
+            let factor = exponential_factor(effect, level);
+            let (a, b) = (
+                (f64::from(lo) * factor) as f32,
+                (f64::from(hi) * factor) as f32,
+            );
+            if a <= b { (a, b) } else { (b, a) }
+        }
         "minecraft:set" => {
             let c = level_value(&effect["value"], level);
             (c, c)
@@ -1857,6 +1865,15 @@ fn value_effect_bounds(effect: &Value, level: u32, value: (f32, f32)) -> (f32, f
     }
 }
 
+/// What `ScaleExponentially.process` multiplies a value by: `base` to the power
+/// `exponent`, both read at the enchantment's level.
+fn exponential_factor(effect: &Value, level: u32) -> f64 {
+    horizon_core::jmath::pow(
+        f64::from(level_value(&effect["base"], level)),
+        f64::from(level_value(&effect["exponent"], level)),
+    )
+}
+
 /// `EnchantmentValueEffect.process`.
 pub fn apply_value_effect(
     effect: &Value,
@@ -1868,6 +1885,7 @@ pub fn apply_value_effect(
         "minecraft:add" => value + level_value(&effect["value"], level),
         "minecraft:multiply" => value * level_value(&effect["factor"], level),
         "minecraft:set" => level_value(&effect["value"], level),
+        "minecraft:exponential" => (f64::from(value) * exponential_factor(effect, level)) as f32,
         "minecraft:remove_binomial" => {
             let p = level_value(&effect["chance"], level);
             let n = value;
@@ -2216,7 +2234,7 @@ pub mod tests {
 
     #[test]
     fn legacy_value_types_remain_noops() {
-        for kind in ["minecraft:exponential", "minecraft:unknown", "add", ""] {
+        for kind in ["minecraft:unknown", "add", ""] {
             let node = DamageValueEffect::resolve(&json!({"type":kind}), &[]).unwrap();
             assert_eq!(
                 node.apply(1, &mut LegacyRandom::new(0), 7.0, &mut |_, _, _, _| panic!(
@@ -3360,6 +3378,17 @@ mod ignite_tests {
             index,
             ..Default::default()
         }
+    }
+
+    /// `ScaleExponentially`: the value times base to the power exponent, each by level.
+    #[test]
+    fn an_exponential_effect_scales_by_a_power() {
+        let effect = json!({"type": "minecraft:exponential", "base": 0.5, "exponent":
+            {"type": "minecraft:linear", "base": 1.0, "per_level_above_first": 1.0}});
+        let mut random = LegacyRandom::new(0);
+        assert_eq!(apply_value_effect(&effect, 1, &mut random, 12.0), 6.0);
+        assert_eq!(apply_value_effect(&effect, 3, &mut random, 12.0), 1.5);
+        assert_eq!(value_effect_bounds(&effect, 2, (4.0, 8.0)), (1.0, 2.0));
     }
 
     /// `EnchantmentHelper.enchantItemFromProvider`: a `single` provider
