@@ -533,6 +533,30 @@ impl LootEntity {
             ..Self::default()
         }
     }
+    /// The components `Entity.get` answers, as far as the capture holds them:
+    /// what `copy_components` can take from the entity.
+    pub fn components(&self) -> Vec<(String, Tag)> {
+        let text = |value: Option<&String>| value.map(|v| Tag::String(v.as_str().into()));
+        let data = self.custom_data.clone();
+        [
+            ("custom_name", self.custom_name.clone()),
+            ("profile", self.profile.clone()),
+            (
+                "custom_data",
+                data.filter(|data| !matches!(data, Tag::Compound(map) if map.is_empty())),
+            ),
+            (
+                "sheep/color",
+                text(self.sheep.as_ref().map(|(color, _)| color)),
+            ),
+            ("frog/variant", text(self.frog_variant.as_ref())),
+            ("chicken/variant", text(self.chicken_variant.as_ref())),
+            ("villager/variant", text(self.villager_variant.as_ref())),
+        ]
+        .into_iter()
+        .filter_map(|(id, tag)| Some((format!("minecraft:{id}"), tag?)))
+        .collect()
+    }
     pub fn item(&self, slot: &str) -> Option<&LootStack> {
         self.equipment
             .iter()
@@ -3788,7 +3812,7 @@ impl<R: RandomSource> Context<'_, R> {
             // CopyComponentsFunction: the source getter's components,
             // filtered by `include`/`exclude`, applied over the stack's
             // own. The block entity's collected components are carried;
-            // an entity contributes its custom name and player profile.
+            // an entity contributes the ones `LootEntity::components` names.
             "minecraft:copy_components" => {
                 let source = f["source"].as_str().unwrap_or("");
                 let map: Vec<(String, Tag)> = if source == "block_entity" {
@@ -3803,19 +3827,9 @@ impl<R: RandomSource> Context<'_, R> {
                         })
                         .unwrap_or_default()
                 } else {
-                    match self.target(source) {
-                        Some(e) => {
-                            let mut v = Vec::new();
-                            if let Some(name) = &e.custom_name {
-                                v.push(("minecraft:custom_name".to_owned(), name.clone()));
-                            }
-                            if let Some(profile) = &e.profile {
-                                v.push(("minecraft:profile".to_owned(), profile.clone()));
-                            }
-                            v
-                        }
-                        None => Vec::new(),
-                    }
+                    self.target(source)
+                        .map(LootEntity::components)
+                        .unwrap_or_default()
                 };
                 let listed = |key: &str| -> Option<Vec<String>> {
                     f[key]
@@ -6349,6 +6363,40 @@ mod native_kinds_tests {
         assert_eq!(parts.shape, "creeper");
         assert_eq!(parts.colors, [1, 2]);
         assert!(parts.twinkle);
+    }
+
+    /// `CopyComponentsFunction` from an entity: a mob's variant and custom data go onto
+    /// the drop, as far as `include` lets them.
+    #[test]
+    fn copy_components_takes_a_mobs_variant_and_custom_data() {
+        let data = table(
+            "copy_entity_components",
+            r#"{"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:egg","modifier":{"type":"minecraft:copy_components","source":"this","include":["minecraft:chicken/variant","minecraft:custom_data"]}}]}]}"#,
+        );
+        let mut chicken = LootEntity::new("minecraft:chicken");
+        chicken.chicken_variant = Some("minecraft:cold".into());
+        chicken.custom_name = Some(Tag::String("Bob".into()));
+        chicken.custom_data = Some(Tag::compound([("boss", Tag::Int(1))]));
+        let params = EntityLootParams {
+            this: chicken,
+            ..Default::default()
+        };
+        let drops = data.roll_entity("minecraft:test", &mut LegacyRandom::new(1), &params);
+        let mut held = drops[0].components.clone();
+        held.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            held,
+            [
+                (
+                    "minecraft:chicken/variant".to_owned(),
+                    Some(Tag::String("minecraft:cold".into()))
+                ),
+                (
+                    "minecraft:custom_data".to_owned(),
+                    Some(Tag::compound([("boss", Tag::Int(1))]))
+                ),
+            ]
+        );
     }
 
     /// `CopyComponentsFunction` applies the source's filtered components.
