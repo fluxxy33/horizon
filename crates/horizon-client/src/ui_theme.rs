@@ -957,6 +957,15 @@ fn draw_boot_at(atlas: &HudAtlas, batch: &mut HudBatch, t: f32) {
             alpha(mix(BOOT_GLOW, 0x9BA1A6, tag), tag),
             "Rust based minecraft client",
         );
+        let credit = micro();
+        ui.text_centered(
+            Face::Mono,
+            credit,
+            ui.w / 2.0,
+            ui.h - credit * 3.0,
+            alpha(0x6B7176, tag),
+            "Animation by Fluxxy",
+        );
     }
     ui.finish();
 }
