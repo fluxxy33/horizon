@@ -2969,8 +2969,23 @@ impl<R: RandomSource> Context<'_, R> {
                 stack.count = count;
             }
             "minecraft:set_damage" => {
-                let max = data.facts(&stack.item).max_damage;
-                if max > 0 {
+                // `ItemStack.isDamageableItem`, on the components the stack carries.
+                let patch = |id: &str| {
+                    let patched = stack.components.iter().rev().find(|(k, _)| k == id);
+                    patched.map(|(_, tag)| tag.as_ref())
+                };
+                let facts = data.facts(&stack.item);
+                let max = match patch("minecraft:max_damage") {
+                    Some(Some(Tag::Byte(max))) => i32::from(*max),
+                    Some(Some(Tag::Short(max))) => i32::from(*max),
+                    Some(Some(Tag::Int(max))) => *max,
+                    Some(_) => 0,
+                    None => facts.max_damage,
+                };
+                let unbreakable = patch("minecraft:unbreakable")
+                    .map_or(facts.has_unbreakable, |tag| tag.is_some());
+                let removed = patch("minecraft:damage").is_some_and(|tag| tag.is_none());
+                if max > 0 && !unbreakable && !removed {
                     let base = if f["add"].as_bool() == Some(true) {
                         1. - stack.damage as f32 / max as f32
                     } else {
@@ -5807,6 +5822,40 @@ mod native_kinds_tests {
         let data = LootData::load(&root, &PackOverlay::NONE, &defaults).unwrap();
         let _ = std::fs::remove_dir_all(&root);
         data
+    }
+
+    /// `SetItemDamageFunction` asks the stack, not its item type: an unbreakable one
+    /// stays new and draws nothing, and its own `max_damage` scales the wear.
+    #[test]
+    fn set_damage_reads_the_stacks_components() {
+        let root = std::env::temp_dir().join(format!("loot-set-damage-{}", std::process::id()));
+        let dir = root.join("data/minecraft/loot_table");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            root.join("items.json"),
+            r#"{"minecraft:iron_sword": {"minecraft:damage": 0, "minecraft:max_damage": 100}}"#,
+        )
+        .unwrap();
+        for (name, components) in [
+            ("plain", "{}"),
+            ("unbreakable", r#"{"minecraft:unbreakable": {}}"#),
+            ("tough", r#"{"minecraft:max_damage": 1000}"#),
+        ] {
+            let json = format!(
+                r#"{{"pools":[{{"rolls":1,"entries":[{{"type":"minecraft:item","name":"minecraft:iron_sword","modifier":[{{"type":"minecraft:set_components","components":{components}}},{{"type":"minecraft:set_damage","damage":0.25}}]}}]}}]}}"#
+            );
+            std::fs::write(dir.join(format!("{name}.json")), json).unwrap();
+        }
+        let defaults = crate::item_defaults::read(&root).unwrap();
+        let data = LootData::load(&root, &PackOverlay::NONE, &defaults).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        let damage = |name: &str| {
+            let table = format!("minecraft:{name}");
+            data.roll(&table, &mut LegacyRandom::new(1), 0.0, None, None)[0].damage
+        };
+        assert_eq!(damage("plain"), 75);
+        assert_eq!(damage("unbreakable"), 0);
+        assert_eq!(damage("tough"), 750);
     }
 
     #[test]
