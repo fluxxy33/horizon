@@ -98,3 +98,23 @@ fn a_bundle_without_the_component_weighs_as_a_plain_item() {
     let inside = Contents::from_items(&items, vec![chest]).unwrap();
     assert_eq!(inside.weight_fraction(), 0.5 + 1.0 / 16.0);
 }
+
+#[test]
+fn the_wheel_chooses_in_any_item_tagged_as_a_bundle() {
+    let tagged = ["minecraft:bundle", "minecraft:stick"].map(str::to_owned);
+    let items = Items::for_tests(
+        [("minecraft:bundles".to_owned(), tagged.into())]
+            .into_iter()
+            .collect(),
+    );
+    let inside = [("minecraft:stone", 1), ("minecraft:dirt", 2)];
+    assert_eq!(
+        wheel_choices(&items, &holding("minecraft:stick", &inside)),
+        2
+    );
+    assert_eq!(wheel_choices(&items, &holding("minecraft:stick", &[])), 0);
+    assert_eq!(
+        wheel_choices(&items, &holding("minecraft:paper", &inside)),
+        0
+    );
+}

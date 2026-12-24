@@ -4,7 +4,7 @@
 //! selection. On a server the selection is sent to it (`ServerboundSelectBundleItemPacket`).
 use super::{Game, Screen};
 use horizon_client::{
-    bundle::{Contents, toggle_selected},
+    bundle::{toggle_selected, wheel_choices},
     mouse::ScrollWheelHandler,
 };
 use horizon_protocol::packets::play::{self, Serverbound as S};
@@ -48,10 +48,10 @@ impl Game<'_> {
         }
         let stack = self.slot_mut(slot).clone();
         let items = self.items();
-        let Some(bundle) = stack.filter(|s| items.get(&s.item).is_some_and(|i| i.bundle)) else {
+        let Some(bundle) = stack else {
             return false;
         };
-        let shown = Contents::of(items, &bundle).map_or(0, |c| c.shown_count());
+        let shown = wheel_choices(items, &bundle);
         if shown == 0 {
             return false;
         }

@@ -802,6 +802,16 @@ impl Contents {
     }
 }
 
+/// How many items the wheel over `stack` chooses from: `BundleMouseActions.matches` asks for
+/// the `#minecraft:bundles` tag, not a `BundleItem`, so a data pack's own item counts too.
+pub fn wheel_choices(items: &Items, stack: &ItemStack) -> usize {
+    if !items.item_in_tag("minecraft:bundles", &stack.item) {
+        return 0;
+    }
+    CustomBundleContents::of(items, stack, BundleSpec::VANILLA)
+        .map_or(0, |contents| contents.shown_count())
+}
+
 /// `BundleItem.toggleSelectedItem`: select `index`, or nothing when it is the
 /// selected one already or outside the contents.
 pub fn toggle_selected(bundle: &mut ItemStack, index: i32) {
