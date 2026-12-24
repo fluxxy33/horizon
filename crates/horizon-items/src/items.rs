@@ -3390,6 +3390,13 @@ impl<R: RandomSource> LootContext<'_, R> {
                         stack.enchant(&id, level);
                     }
                 }
+                "minecraft:toggle_tooltips" => {
+                    let id = "minecraft:tooltip_display";
+                    let old = stack.data().and_then(|d| d.other(id));
+                    let display = horizon_world::loot::toggled_tooltips(old, &f["toggles"]);
+                    stack.data_mut().set_other(id, display);
+                    stack.tidy();
+                }
                 // EnchantRandomlyFunction: one enchantment the item accepts,
                 // at a level between its min and max.
                 "minecraft:enchant_randomly" => {
@@ -7189,6 +7196,25 @@ mod tests {
             {"type":"minecraft:enchant_with_levels","levels":{"type":"minecraft:constant","value":30.0}}]}]}]});
         let drops = ctx(&items, None, &props, "").evaluate(&dirt, &mut random);
         assert!(drops[0].enchantments().is_empty());
+    }
+
+    /// `ToggleTooltips` hides and shows the item's tooltip lines.
+    #[test]
+    fn toggle_tooltips_reaches_the_rolled_item() {
+        let items = Items::for_tests(HashMap::new());
+        let props = horizon_world::chunk::BlockProperties::new();
+        let table = json!({"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:stick",
+            "modifier":[
+                {"type":"minecraft:toggle_tooltips",
+                 "toggles":{"minecraft:enchantments":false,"lore":false}},
+                {"type":"minecraft:toggle_tooltips","toggles":{"minecraft:enchantments":true}}]}]}]});
+        let drops = ctx(&items, None, &props, "").evaluate(&table, &mut LegacyRandom::new(1));
+        let saved = crate::item_data::encode_components(&drops[0]).expect("components");
+        let saved = horizon_client_core::scoreboard::tag_to_json(&saved);
+        assert_eq!(
+            saved["minecraft:tooltip_display"],
+            json!({"hidden_components": ["minecraft:lore"]})
+        );
     }
 
     /// `Mth.nextInt(random, 1, max)` returns `1` without drawing when the

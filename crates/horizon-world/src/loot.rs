@@ -769,6 +769,34 @@ fn int_bounds(v: &Value, value: i32) -> bool {
     }
 }
 
+/// `ToggleTooltips.run`: the `tooltip_display` component after `toggles`, or
+/// None when nothing is left in it. Shared with the items engine.
+pub fn toggled_tooltips(old: Option<&Tag>, toggles: &Value) -> Option<Tag> {
+    let mut display = match old {
+        Some(Tag::Compound(map)) => map.clone(),
+        _ => Default::default(),
+    };
+    let mut hidden = match display.remove(&"hidden_components".into()) {
+        Some(Tag::List(values)) => values,
+        _ => Vec::new(),
+    };
+    for (component, shown) in toggles.as_object().into_iter().flatten() {
+        let component = Tag::String(
+            crate::datafix::dynamic::namespaced(component)
+                .as_str()
+                .into(),
+        );
+        hidden.retain(|h| *h != component);
+        if shown.as_bool() == Some(false) {
+            hidden.push(component);
+        }
+    }
+    if !hidden.is_empty() {
+        display.insert("hidden_components".into(), Tag::List(hidden));
+    }
+    (!display.is_empty()).then_some(Tag::Compound(display))
+}
+
 /// `ListOperation`: the list a `set_*` function's `values` and `mode` ask
 /// for over the list the component already had - `replace_all`,
 /// `replace_section` (`offset` and an optional `size`, default the new
@@ -3081,36 +3109,16 @@ impl<R: RandomSource> Context<'_, R> {
             // (`item_tooltip::TooltipDisplay`), so the ids are kept as given.
             "minecraft:toggle_tooltips" => {
                 let id = "minecraft:tooltip_display";
-                let mut display = stack
+                let old = stack
                     .components
                     .iter()
                     .rev()
                     .find(|(k, _)| k == id)
-                    .and_then(|(_, v)| match v {
-                        Some(Tag::Compound(map)) => Some(map.clone()),
-                        _ => None,
-                    })
-                    .unwrap_or_default();
-                let mut hidden = match display.remove(&"hidden_components".into()) {
-                    Some(Tag::List(values)) => values,
-                    _ => Vec::new(),
-                };
-                for (component, shown) in f["toggles"].as_object().into_iter().flatten() {
-                    hidden.retain(
-                        |h| !matches!(h, Tag::String(value) if value == &component.as_str().into()),
-                    );
-                    if shown.as_bool() == Some(false) {
-                        hidden.push(Tag::String(component.as_str().into()));
-                    }
-                }
-                if !hidden.is_empty() {
-                    display.insert("hidden_components".into(), Tag::List(hidden));
-                }
+                    .and_then(|(_, v)| v.as_ref());
+                let display = toggled_tooltips(old, &f["toggles"]);
                 stack.components.retain(|(k, _)| k != id);
-                if !display.is_empty() {
-                    stack
-                        .components
-                        .push((id.to_owned(), Some(Tag::Compound(display))));
+                if display.is_some() {
+                    stack.components.push((id.to_owned(), display));
                 }
             }
             "minecraft:set_item" => {
