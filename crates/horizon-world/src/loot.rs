@@ -1517,7 +1517,8 @@ fn loot_stack_from_template(tag: &Tag) -> Option<LootStack> {
         return Some(stack);
     };
     let levels_of = |tag: &Tag, stack: &mut LootStack| {
-        if let Some(Tag::Compound(levels)) = tag.get("levels") {
+        // The component is the map of levels; a `levels` field is the older form.
+        if let Tag::Compound(levels) = tag.get("levels").unwrap_or(tag) {
             for (id, level) in levels {
                 if let Some(level) = int_of(Some(level))
                     && level > 0
@@ -6154,6 +6155,26 @@ mod native_kinds_tests {
             panic!("contents")
         };
         assert_eq!(contents[0].get("count"), Some(&Tag::Int(5)));
+    }
+
+    /// `modify_contents` keeps the enchantments of the items it changes, written as
+    /// the component is: a map from enchantment to level.
+    #[test]
+    fn modify_contents_keeps_enchantments() {
+        let data = table(
+            "modify_contents_enchantments",
+            r#"{"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:bundle","modifier":[
+                {"type":"minecraft:set_components","components":{"minecraft:bundle_contents":[{"id":"minecraft:iron_sword","components":{"minecraft:enchantments":{"minecraft:sharpness":3}}}]}},
+                {"type":"minecraft:modify_contents","component":"minecraft:bundle_contents","modifier":{"type":"minecraft:set_components","components":{"minecraft:rarity":"epic"}}}]}]}]}"#,
+        );
+        let drops = data.roll("minecraft:test", &mut LegacyRandom::new(1), 0.0, None, None);
+        let (_, held) = drops[0].components.last().unwrap();
+        let Some(Tag::List(items)) = held else {
+            panic!("no contents")
+        };
+        let sword = loot_stack_from_template(&items[0]).unwrap();
+        assert_eq!(sword.enchantments, [("minecraft:sharpness".to_owned(), 3)]);
+        assert_eq!(sword.components.len(), 1);
     }
 
     /// `ModifyContainerContentsFunction` parity: no contents, no work;
