@@ -3252,6 +3252,13 @@ impl<R: RandomSource> LootContext<'_, R> {
                     let total = base.saturating_add(n).max(0);
                     stack.count = total as u32;
                 }
+                // SetItemFunction: the stack becomes the item, its count and
+                // components kept (`ItemStack.transmuteCopy`).
+                "minecraft:set_item" => {
+                    if let Some(item) = f["item"].as_str() {
+                        stack.item = Arc::from(loot_namespaced(item));
+                    }
+                }
                 // SetItemDamageFunction.run: check damageability before the
                 // float provider, so ineligible stacks do not draw randomness.
                 "minecraft:set_damage" => {
@@ -6299,6 +6306,22 @@ mod tests {
         assert_eq!(got, expected, "the mod function did not draw its seed");
         assert_eq!(drops.len(), 1);
         assert_eq!(drops[0].count, 1);
+    }
+
+    /// `SetItemFunction` changes the item and keeps the count and the name.
+    #[test]
+    fn set_item_keeps_the_count_and_components() {
+        let items = Items::for_tests(HashMap::new());
+        let props = horizon_world::chunk::BlockProperties::new();
+        let table = json!({"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:stick",
+            "modifier":[
+                {"type":"minecraft:set_count","count":3},
+                {"type":"minecraft:set_name","name":"Kept"},
+                {"type":"minecraft:set_item","item":"minecraft:apple"}]}]}]});
+        let drops = ctx(&items, None, &props, "").evaluate(&table, &mut LegacyRandom::new(1));
+        assert_eq!((&*drops[0].item, drops[0].count), ("minecraft:apple", 3));
+        let data = drops[0].data().expect("components");
+        assert_eq!(data.custom_name_plain().as_deref(), Some("Kept"));
     }
 
     #[test]
