@@ -822,7 +822,7 @@ impl BootPainter {
         }
         self.frame.clear();
         self.frame.resize(width * height, 0);
-        for quad in batch.vertices.chunks_exact(6) {
+        for quad in batch.vertices.as_chunks::<6>().0 {
             let color = quad[0].color;
             // The backdrop: the frame starts black.
             if color == 0xFF00_0000 {
