@@ -2212,7 +2212,7 @@ impl LootData {
 }
 
 /// `MobEffect.isInstantaneous`.
-fn is_instantaneous(effect: &str) -> bool {
+pub fn is_instantaneous(effect: &str) -> bool {
     matches!(
         effect,
         "minecraft:saturation" | "minecraft:instant_health" | "minecraft:instant_damage"

@@ -3315,6 +3315,24 @@ impl<R: RandomSource> LootContext<'_, R> {
                     }
                     .max(0) as u32;
                 }
+                // SetStewEffectFunction: one effect picked at random joins the
+                // stew's; its duration is in seconds unless it is instantaneous.
+                "minecraft:set_stew_effect" => {
+                    let effects = f["effects"].as_array().map_or(&[][..], Vec::as_slice);
+                    if &*stack.item == "minecraft:suspicious_stew" && !effects.is_empty() {
+                        let pick = random.next_int_bound(effects.len() as i32).unwrap_or(0);
+                        let picked = &effects[pick as usize];
+                        let effect = loot_namespaced(picked["type"].as_str().unwrap_or(""));
+                        let mut duration = Self::int_number(&picked["duration"], random);
+                        if !horizon_world::loot::is_instantaneous(&effect) {
+                            duration = duration.wrapping_mul(20);
+                        }
+                        stack
+                            .data_mut()
+                            .stew_effects
+                            .push((Arc::from(effect), duration));
+                    }
+                }
                 "minecraft:enchanted_count_increase" => {
                     // Attacker's level x count, rounded (looting).
                     let level =
@@ -6401,6 +6419,32 @@ mod tests {
             let drops = ctx(&items, None, &props, "").evaluate(&table, &mut LegacyRandom::new(1));
             assert_eq!(drops[0].potion(), Some("minecraft:fire_resistance"));
         }
+    }
+
+    /// `SetStewEffectFunction`: seconds become ticks, an instantaneous
+    /// effect's duration stays as written, and only a stew takes it.
+    #[test]
+    fn set_stew_effect_gives_a_stew_its_effect() {
+        let items = Items::for_tests(HashMap::new());
+        let props = horizon_world::chunk::BlockProperties::new();
+        let stew = |item: &str, effect: &str| {
+            let table = json!({"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":item,
+            "modifier":{"type":"minecraft:set_stew_effect",
+                "effects":[{"type":effect,"duration":7}]}}]}]});
+            ctx(&items, None, &props, "").evaluate(&table, &mut LegacyRandom::new(1))[0]
+                .data()
+                .map(|d| d.stew_effects.clone())
+                .unwrap_or_default()
+        };
+        assert_eq!(
+            stew("minecraft:suspicious_stew", "minecraft:night_vision"),
+            [("minecraft:night_vision".into(), 140)]
+        );
+        assert_eq!(
+            stew("minecraft:suspicious_stew", "minecraft:saturation"),
+            [("minecraft:saturation".into(), 7)]
+        );
+        assert!(stew("minecraft:stick", "minecraft:saturation").is_empty());
     }
 
     /// What `levels` answers is what `/loot ... kill`'s two readers use, with
