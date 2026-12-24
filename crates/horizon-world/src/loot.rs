@@ -3057,7 +3057,7 @@ impl<R: RandomSource> Context<'_, R> {
                 }
             }
             "minecraft:set_ominous_bottle_amplifier" => {
-                stack.ominous_amplifier = Some(self.int(&f["amplifier"]));
+                stack.ominous_amplifier = Some(self.int(&f["amplifier"]).clamp(0, 4));
             }
             // SetInstrumentFunction: `options.getRandomElement(random)` becomes the item's
             // `instrument` component (a goat horn's tune).
@@ -5826,6 +5826,19 @@ mod native_kinds_tests {
             );
         }
         assert_eq!(sequence.next_long(), expected.next_long());
+    }
+
+    /// `SetOminousBottleAmplifierFunction` keeps the amplifier in 0 to 4.
+    #[test]
+    fn set_ominous_bottle_amplifier_stays_in_range() {
+        let data = table(
+            "ominous",
+            r#"{"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:ominous_bottle",
+                "modifier":{"type":"minecraft:set_ominous_bottle_amplifier","amplifier":9}}]}]}"#,
+        );
+        let mut random = LegacyRandom::new(1);
+        let items = data.roll("minecraft:test", &mut random, 0.0, None, None);
+        assert_eq!(items[0].ominous_amplifier, Some(4));
     }
 
     #[test]

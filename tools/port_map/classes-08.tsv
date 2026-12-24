@@ -148,7 +148,7 @@ SetLoreFunction.run	port	crates/horizon-world/src/loot.rs::Context::run	set_lore
 SetLoreFunction.updateLore	inline	crates/horizon-world/src/loot.rs::list_operation	the set_lore arm builds the lore list through the shared list operation
 SetLoreFunction.getReferencedContextParams	skip:data		validation of referenced context params
 SetLoreFunction.Builder	skip:java		builder
-SetOminousBottleAmplifierFunction.run	port	crates/horizon-world/src/loot.rs::Context::run	set_ominous_bottle_amplifier arm
+SetOminousBottleAmplifierFunction.run	port	crates/horizon-world/src/loot.rs::Context::run	set_ominous_bottle_amplifier arm; the block, gift and barter engine runs it in `crates/horizon-items/src/items.rs::LootContext::modifiers`
 SetRandomDyesFunction.run	port	crates/horizon-client/src/merchant.rs::Trades::apply_modifier	set_random_dyes arm
 SetRandomPotionFunction.run	port	crates/horizon-client/src/merchant.rs::Trades::apply_modifier	set_random_potion arm
 SetStewEffectFunction.run	port	crates/horizon-world/src/loot.rs::Context::run	set_stew_effect arm

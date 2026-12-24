@@ -3331,6 +3331,11 @@ impl<R: RandomSource> LootContext<'_, R> {
                         }
                     }
                 }
+                // SetOminousBottleAmplifierFunction: kept in 0..=4.
+                "minecraft:set_ominous_bottle_amplifier" => {
+                    let amplifier = Self::int_number(&f["amplifier"], random).clamp(0, 4);
+                    stack.data_mut().ominous_amplifier = Some(amplifier as u8);
+                }
                 // CopyBlockState: the listed properties of the broken block
                 // become the item's `block_state` component.
                 "minecraft:copy_state" => {
@@ -6536,6 +6541,23 @@ mod tests {
         let mut expected = LegacyRandom::new(7);
         expected.next_float();
         assert_eq!(random.next_long(), expected.next_long());
+    }
+
+    /// `SetOminousBottleAmplifierFunction` keeps the amplifier in 0 to 4.
+    #[test]
+    fn set_ominous_bottle_amplifier_stays_in_range() {
+        let items = Items::for_tests(HashMap::new());
+        let props = horizon_world::chunk::BlockProperties::new();
+        for (amplifier, expected) in [(-1, 0), (3, 3), (9, 4)] {
+            let table = json!({"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:ominous_bottle",
+            "modifier":{"type":"minecraft:set_ominous_bottle_amplifier",
+                "amplifier":amplifier}}]}]});
+            let drops = ctx(&items, None, &props, "").evaluate(&table, &mut LegacyRandom::new(1));
+            assert_eq!(
+                drops[0].data().and_then(|d| d.ominous_amplifier),
+                Some(expected)
+            );
+        }
     }
 
     /// The game's answer is the level a block table's count and condition
