@@ -1318,7 +1318,10 @@ fn nbt_path_edit(node: &mut Tag, segs: &[PathSeg], leaf: &mut dyn FnMut(&mut Tag
 
 /// `CompoundTag.merge` on tags: a nested compound on both sides merges key
 /// by key, any other value replaces the one the target had.
-fn tag_merge_into(target: &mut horizon_core::nbt::Compound, source: &horizon_core::nbt::Compound) {
+pub fn tag_merge_into(
+    target: &mut horizon_core::nbt::Compound,
+    source: &horizon_core::nbt::Compound,
+) {
     for (key, value) in source {
         match (target.get_mut(key), value) {
             (Some(Tag::Compound(dst)), Tag::Compound(src)) => tag_merge_into(dst, src),

@@ -3364,6 +3364,23 @@ impl<R: RandomSource> LootContext<'_, R> {
                             .count() as u32;
                     }
                 }
+                // SetCustomDataFunction: the tag (a compound or its SNBT text)
+                // merges into the stack's `custom_data`.
+                "minecraft:set_custom_data" => {
+                    use horizon_core::nbt::Tag;
+                    let tag = horizon_world::loot::nbt_predicate_tag(&f["tag"]);
+                    if let Some(Tag::Compound(tag)) = tag {
+                        let id = "minecraft:custom_data";
+                        let mut data = match stack.data().and_then(|d| d.other(id)) {
+                            Some(Tag::Compound(map)) => map.clone(),
+                            _ => Default::default(),
+                        };
+                        horizon_world::loot::tag_merge_into(&mut data, &tag);
+                        let data = (!data.is_empty()).then_some(Tag::Compound(data));
+                        stack.data_mut().set_other(id, data);
+                        stack.tidy();
+                    }
+                }
                 // SetPotionFunction (the barter's fire resistance potions).
                 "minecraft:set_potion" => {
                     if let Some(id) = f["id"].as_str() {
@@ -6817,6 +6834,30 @@ mod tests {
                     2.5
                 ),
             ]
+        );
+    }
+
+    /// `SetCustomDataFunction` merges key by key, from JSON and from SNBT.
+    #[test]
+    fn set_custom_data_merges_into_the_rolled_item() {
+        let items = Items::for_tests(HashMap::new());
+        let props = horizon_world::chunk::BlockProperties::new();
+        let table = json!({"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:stick",
+            "modifier":[
+                {"type":"minecraft:set_custom_data","tag":{"a":{"b":5},"c":5}},
+                {"type":"minecraft:set_custom_data","tag":"{a:{d:2},c:3}"}]}]}]});
+        let drops = ctx(&items, None, &props, "").evaluate(&table, &mut LegacyRandom::new(1));
+        use horizon_core::nbt::Tag;
+        let data = drops[0].data().expect("components");
+        assert_eq!(
+            data.other("minecraft:custom_data"),
+            Some(&Tag::compound([
+                (
+                    "a",
+                    Tag::compound([("b", Tag::Byte(5)), ("d", Tag::Int(2))])
+                ),
+                ("c", Tag::Int(3)),
+            ]))
         );
     }
 
