@@ -3440,6 +3440,19 @@ impl<R: RandomSource> LootContext<'_, R> {
                     stack.data_mut().set_loot_name(&id, &f["name"]);
                     stack.tidy();
                 }
+                "minecraft:set_custom_model_data" => {
+                    use horizon_core::nbt::Tag;
+                    let id = "minecraft:custom_model_data";
+                    let old = stack.data().and_then(|d| d.other(id));
+                    let content = horizon_world::loot::custom_model_data(old, f, |v, float| {
+                        if float {
+                            Tag::Float(Self::number(v, random).to_bits())
+                        } else {
+                            Tag::Int(Self::int_number(v, random))
+                        }
+                    });
+                    stack.data_mut().set_other(id, Some(content));
+                }
                 // SetAttributesFunction: each modifier's slot is picked
                 // from its groups, then its amount drawn, in order
                 // (`updateModifiers`); `replace` (default true) starts
@@ -6744,6 +6757,28 @@ mod tests {
         );
         // Omitted `replace` defaults to true, as vanilla's codec does.
         assert_eq!(rows(&roll(None)[0]), rows(&roll(Some(true))[0]));
+    }
+
+    /// `SetCustomModelDataFunction` writes the lists it names, then adds to one.
+    #[test]
+    fn set_custom_model_data_reaches_the_rolled_item() {
+        let items = Items::for_tests(HashMap::new());
+        let props = horizon_world::chunk::BlockProperties::new();
+        let table = json!({"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:stick",
+            "modifier":[
+                {"type":"minecraft:set_custom_model_data",
+                 "floats":{"mode":"replace_all","values":[1.5]},
+                 "strings":{"mode":"replace_all","values":["ruby"]}},
+                {"type":"minecraft:set_custom_model_data",
+                 "floats":{"mode":"append","values":[{"type":"minecraft:constant","value":2.0}]},
+                 "colors":{"mode":"replace_all","values":[255]}}]}]}]});
+        let drops = ctx(&items, None, &props, "").evaluate(&table, &mut LegacyRandom::new(1));
+        let saved = crate::item_data::encode_components(&drops[0]).expect("components");
+        let saved = horizon_client_core::scoreboard::tag_to_json(&saved);
+        assert_eq!(
+            saved["minecraft:custom_model_data"],
+            json!({"floats": [1.5, 2.0], "strings": ["ruby"], "colors": [255]})
+        );
     }
 
     /// `SetAttributesFunction` seeding: with `replace: false` the stack's

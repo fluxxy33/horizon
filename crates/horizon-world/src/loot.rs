@@ -844,6 +844,56 @@ pub const DYE_TEXTURE_DIFFUSE: [i32; 16] = [
     8991416, 3949738, 8606770, 6192150, 11546150, 1908001,
 ];
 
+/// `SetCustomModelDataFunction.run`: the `custom_model_data` component after
+/// `f`'s list operations. `draw` reads a number provider as a float (true) or
+/// an int (false). Shared with the items engine.
+pub fn custom_model_data(
+    old: Option<&Tag>,
+    f: &Value,
+    mut draw: impl FnMut(&Value, bool) -> Tag,
+) -> Tag {
+    let mut content = match old {
+        Some(Tag::Compound(map)) => map.clone(),
+        _ => Default::default(),
+    };
+    for key in ["floats", "flags", "strings", "colors"] {
+        if !f[key].is_object() {
+            continue;
+        }
+        let old = match content.get(&key.into()) {
+            Some(Tag::List(values)) => values.clone(),
+            _ => Vec::new(),
+        };
+        let old = old
+            .into_iter()
+            .map(|value| {
+                let number = match &value {
+                    Tag::Byte(v) => Some(f64::from(*v)),
+                    Tag::Short(v) => Some(f64::from(*v)),
+                    Tag::Int(v) => Some(f64::from(*v)),
+                    Tag::Long(v) => Some(*v as f64),
+                    Tag::Float(v) => Some(f64::from(f32::from_bits(*v))),
+                    Tag::Double(v) => Some(f64::from_bits(*v)),
+                    _ => None,
+                };
+                match (key, number) {
+                    ("floats", Some(v)) => Tag::Float((v as f32).to_bits()),
+                    ("colors", Some(v)) => Tag::Int(v as i32),
+                    _ => value,
+                }
+            })
+            .collect();
+        let list = list_operation(&f[key], old, |v| match key {
+            "floats" => draw(v, true),
+            "flags" => Tag::Byte(i8::from(v.as_bool().unwrap_or(false))),
+            "strings" => Tag::String(v.as_str().unwrap_or_default().into()),
+            _ => draw(v, false),
+        });
+        content.insert(key.into(), Tag::List(list));
+    }
+    Tag::Compound(content)
+}
+
 /// `DyedItemColor.applyDyes`: the current colour (when the stack has one)
 /// and each picked dye, averaged per channel and scaled so the brightest
 /// channel keeps the average brightness, as the crafting mixing does.
@@ -3235,67 +3285,16 @@ impl<R: RandomSource> Context<'_, R> {
             "minecraft:set_custom_model_data" => {
                 let id = "minecraft:custom_model_data";
                 let content = stack.components.iter().rev().find(|(k, _)| k == id);
-                let mut content = content
-                    .and_then(|(_, v)| match v {
-                        Some(Tag::Compound(map)) => Some(map.clone()),
-                        _ => None,
-                    })
-                    .unwrap_or_default();
-                let old = |key: &str| -> Vec<Tag> {
-                    match content.get(&key.into()) {
-                        Some(Tag::List(values)) => values
-                            .iter()
-                            .map(|value| {
-                                let number = match value {
-                                    Tag::Byte(v) => Some(f64::from(*v)),
-                                    Tag::Short(v) => Some(f64::from(*v)),
-                                    Tag::Int(v) => Some(f64::from(*v)),
-                                    Tag::Long(v) => Some(*v as f64),
-                                    Tag::Float(v) => Some(f64::from(f32::from_bits(*v))),
-                                    Tag::Double(v) => Some(f64::from_bits(*v)),
-                                    _ => None,
-                                };
-                                match (key, number) {
-                                    ("floats", Some(v)) => Tag::Float((v as f32).to_bits()),
-                                    ("colors", Some(v)) => Tag::Int(v as i32),
-                                    _ => value.clone(),
-                                }
-                            })
-                            .collect(),
-                        _ => Vec::new(),
-                    }
-                };
-                let mut replaced: Vec<(&str, Vec<Tag>)> = Vec::new();
-                if f["floats"].is_object() {
-                    let list = list_operation(&f["floats"], old("floats"), |v| {
+                let content = content.and_then(|(_, v)| v.as_ref());
+                let content = custom_model_data(content, f, |v, float| {
+                    if float {
                         Tag::Float(self.float(v).to_bits())
-                    });
-                    replaced.push(("floats", list));
-                }
-                if f["flags"].is_object() {
-                    let list = list_operation(&f["flags"], old("flags"), |v| {
-                        Tag::Byte(i8::from(v.as_bool().unwrap_or(false)))
-                    });
-                    replaced.push(("flags", list));
-                }
-                if f["strings"].is_object() {
-                    let list = list_operation(&f["strings"], old("strings"), |v| {
-                        Tag::String(v.as_str().unwrap_or_default().into())
-                    });
-                    replaced.push(("strings", list));
-                }
-                if f["colors"].is_object() {
-                    let list =
-                        list_operation(&f["colors"], old("colors"), |v| Tag::Int(self.int(v)));
-                    replaced.push(("colors", list));
-                }
-                for (key, list) in replaced {
-                    content.insert(key.into(), Tag::List(list));
-                }
+                    } else {
+                        Tag::Int(self.int(v))
+                    }
+                });
                 stack.components.retain(|(k, _)| k != id);
-                stack
-                    .components
-                    .push((id.to_owned(), Some(Tag::Compound(content))));
+                stack.components.push((id.to_owned(), Some(content)));
             }
             // SetBannerPatternFunction: the layers a banner or shield gets,
             // replacing the component's own list or added to its end
