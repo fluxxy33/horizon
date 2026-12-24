@@ -126,7 +126,7 @@ PlaySoundEffect.apply	port	crates/horizon-client/src/game/items/enchant_effects.
 RemoveBinomial.process	port	crates/horizon-items/src/enchant.rs::apply_value_effect	the binomial drop count for unbreaking
 ReplaceBlock.apply	missing		minor: no enchantment in the pinned data uses replace_block
 RunFunction.apply	missing		minor: no enchantment in the pinned data uses run_function
-ScaleExponentially.process	missing		minor: no enchantment in the pinned data uses the exponential value effect
+ScaleExponentially.process	inline	crates/horizon-items/src/enchant.rs::apply_value_effect	exponential arm
 SetBlockProperties.apply	missing		minor: no enchantment in the pinned data uses set_block_properties
 SpawnParticlesEffect.apply	port	crates/horizon-client/src/game/items/enchant_effects.rs::Game::tick_soul_speed	gap: minor: soul speed's particles are hardcoded, not read from the effect data
 SpawnParticlesEffect.PositionSource.getCoordinate	inline	crates/horizon-client/src/game/items/enchant_effects.rs::Game::tick_soul_speed	gap: minor: the particle position is hardcoded
