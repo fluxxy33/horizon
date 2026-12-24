@@ -1605,39 +1605,6 @@ fn container_contents_tag(
     }
 }
 
-/// `CompoundTag.merge`: a nested compound on both sides merges key by key,
-/// any other value replaces the one the target had.
-/// A compound as `TagParser.LENIENT_CODEC` reads it: a JSON object, or the
-/// SNBT text of a compound. `None` for anything else.
-fn compound_json(v: &Value) -> Option<Value> {
-    match v {
-        Value::Object(_) => Some(v.clone()),
-        Value::String(text) => match horizon_core::nbt::parse_snbt(text) {
-            Ok((tag @ horizon_core::nbt::Tag::Compound(_), _)) => {
-                Some(crate::worldgen::tag_json(&tag))
-            }
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-fn merge_json(into: &mut Value, from: &Value) {
-    let (Value::Object(target), Value::Object(source)) = (into, from) else {
-        return;
-    };
-    for (key, value) in source {
-        if matches!(value, Value::Object(_))
-            && matches!(target.get(key), Some(Value::Object(_)))
-            && let Some(existing) = target.get_mut(key)
-        {
-            merge_json(existing, value);
-        } else {
-            target.insert(key.clone(), value.clone());
-        }
-    }
-}
-
 /// A JSON number read by an int codec (`Number.intValue`): `3.0`, which
 /// 1.21.1 mods write for rolls and counts, is 3.
 fn int_value(v: &Value) -> Option<i64> {
@@ -3141,20 +3108,22 @@ impl<R: RandomSource> Context<'_, R> {
             // bucket and block entity code read it.
             "minecraft:set_custom_data" => {
                 let id = "minecraft:custom_data";
-                // `TagParser.LENIENT_CODEC`: the tag, and the component, may
-                // be a compound or its SNBT text ("tag": "{a:1b}").
-                let Some(tag) = compound_json(&f["tag"]) else {
+                // `TagParser.LENIENT_CODEC`: a JSON compound, or its SNBT text.
+                let Some(Tag::Compound(tag)) = nbt_predicate_tag(&f["tag"]) else {
                     return stack;
                 };
-                let mut data = stack
-                    .components
-                    .iter()
-                    .find(|(k, _)| k == id)
-                    .and_then(|(_, v)| v.as_ref().map(crate::worldgen::tag_json))
-                    .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
-                merge_json(&mut data, &tag);
+                let old = stack.components.iter().rev().find(|(k, _)| k == id);
+                let mut data = match old {
+                    Some((_, Some(Tag::Compound(map)))) => map.clone(),
+                    _ => Default::default(),
+                };
+                tag_merge_into(&mut data, &tag);
+                // `CustomData.update` removes an empty component.
+                let data = (!data.is_empty()).then_some(Tag::Compound(data));
                 stack.components.retain(|(k, _)| k != id);
-                stack.components.push((id.to_owned(), json_tag(&data)));
+                if data.is_some() {
+                    stack.components.push((id.to_owned(), data));
+                }
             }
             "minecraft:enchanted_count_increase" => {
                 let level = self.attacker_level(f["enchantment"].as_str().unwrap_or(""));
@@ -6050,6 +6019,27 @@ mod native_kinds_tests {
             "{:?}",
             items[0].components
         );
+    }
+
+    /// `CompoundTag.merge` keeps each number's type: an int stays an int, both in the
+    /// tag the function names and in the data the stack already had.
+    #[test]
+    fn set_custom_data_keeps_the_number_types() {
+        let data = table(
+            "custom_data_types",
+            r#"{"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:stick","modifier":[
+                {"type":"minecraft:set_components","components":{"minecraft:custom_data":"{old:7L,deep:{kept:1}}"}},
+                {"type":"minecraft:set_custom_data","tag":"{mana:100,deep:{added:2s},ratio:1.0d}"}]}]}]}"#,
+        );
+        let drops = data.roll("minecraft:test", &mut LegacyRandom::new(1), 0.0, None, None);
+        let (_, held) = drops[0].components.last().unwrap();
+        let held = held.as_ref().unwrap();
+        assert_eq!(held.get("old"), Some(&Tag::Long(7)));
+        assert_eq!(held.get("mana"), Some(&Tag::Int(100)));
+        assert_eq!(held.get("ratio"), Some(&Tag::Double(1f64.to_bits())));
+        let deep = held.get("deep").unwrap();
+        assert_eq!(deep.get("kept"), Some(&Tag::Int(1)));
+        assert_eq!(deep.get("added"), Some(&Tag::Short(2)));
     }
 
     /// `CopyCustomDataFunction`: replace, append and merge over the
