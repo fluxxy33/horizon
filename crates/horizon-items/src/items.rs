@@ -3494,6 +3494,18 @@ impl<R: RandomSource> LootContext<'_, R> {
                         .data_mut()
                         .set_other("minecraft:attribute_modifiers", Some(tag));
                 }
+                // SetBannerPatternFunction: the layers replace the stack's own, or
+                // with `append` follow them.
+                "minecraft:set_banner_pattern" => {
+                    let layers = horizon_client_core::scoreboard::json_to_tag(&f["patterns"]);
+                    let layers = crate::banner_layer::layers_from_nbt(Some(&layers));
+                    let data = stack.data_mut();
+                    if f["append"].as_bool() != Some(true) {
+                        data.banner_patterns.clear();
+                    }
+                    data.banner_patterns.extend(layers);
+                    stack.tidy();
+                }
                 // CopyNameFunction: the source Nameable's custom name
                 // becomes the stack's `custom_name` (an unnamed source
                 // clears it); a source the context does not carry leaves
@@ -6867,6 +6879,28 @@ mod tests {
         assert_eq!(
             horizon_client_core::scoreboard::tag_to_json(&custom),
             json!({"list": [1, 2]})
+        );
+    }
+
+    /// `SetBannerPatternFunction` sets the layers, then adds one.
+    #[test]
+    fn set_banner_pattern_dresses_the_rolled_banner() {
+        let items = Items::for_tests(HashMap::new());
+        let props = horizon_world::chunk::BlockProperties::new();
+        let table = json!({"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:white_banner",
+            "modifier":[
+                {"type":"minecraft:set_banner_pattern","append":false,
+                 "patterns":[{"pattern":"minecraft:cross","color":"red"}]},
+                {"type":"minecraft:set_banner_pattern","append":true,
+                 "patterns":[{"pattern":"minecraft:border","color":"black"}]}]}]}]});
+        let drops = ctx(&items, None, &props, "").evaluate(&table, &mut LegacyRandom::new(1));
+        use crate::banner_layer::BannerLayer;
+        assert_eq!(
+            drops[0].data().expect("components").banner_patterns,
+            [
+                BannerLayer::new("minecraft:cross", "red"),
+                BannerLayer::new("minecraft:border", "black"),
+            ]
         );
     }
 
