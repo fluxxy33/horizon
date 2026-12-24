@@ -229,7 +229,8 @@ impl Loading {
             let volume = self.boot_volume();
             let root = self.vanilla_root.clone();
             let device = self.settings.sound_device.clone();
-            std::thread::spawn(move || {
+            // An `--offscreen` window is hidden: nothing to paint, and no boot sound from here.
+            let painting = move || {
                 let mut painter = horizon_client::ui_theme::BootPainter::default();
                 loop {
                     {
@@ -243,7 +244,10 @@ impl Loading {
                     }
                     std::thread::sleep(std::time::Duration::from_millis(16));
                 }
-            });
+            };
+            if !offscreen {
+                std::thread::spawn(painting);
+            }
             horizon_client::gfx::RendererWindow::startup(window, &mut recreate)
         };
         #[cfg(not(windows))]
