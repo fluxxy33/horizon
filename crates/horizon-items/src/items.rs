@@ -3371,6 +3371,22 @@ impl<R: RandomSource> LootContext<'_, R> {
                             .with_potion(id);
                     }
                 }
+                // SetLoreFunction: the lines go through the function's
+                // `ListOperation` over the stack's `lore`, as in the main engine.
+                "minecraft:set_lore" => {
+                    use horizon_core::nbt::Tag;
+                    let id = "minecraft:lore";
+                    let old = match stack.data().and_then(|d| d.other(id)) {
+                        Some(Tag::List(lines)) => lines.clone(),
+                        _ => Vec::new(),
+                    };
+                    let mut spec = f.clone();
+                    spec["values"] = f["lore"].clone();
+                    let lines = horizon_world::loot::list_operation(&spec, old, |line| {
+                        horizon_client_core::scoreboard::json_to_tag(line)
+                    });
+                    stack.data_mut().set_other(id, Some(Tag::List(lines)));
+                }
                 // EnchantWithLevelsFunction: EnchantmentHelper.enchantItem on
                 // the context's random (the End cities' gear).
                 "minecraft:enchant_with_levels" => {
@@ -6628,6 +6644,21 @@ mod tests {
         let drops = context.evaluate(&binomial, &mut LegacyRandom::new(7));
         assert_eq!(drops[0].count, 1 + 255 + 3);
     }
+    /// `SetLoreFunction` writes the lines, then adds to them.
+    #[test]
+    fn set_lore_reaches_the_rolled_item() {
+        let items = Items::for_tests(HashMap::new());
+        let props = horizon_world::chunk::BlockProperties::new();
+        let table = json!({"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:stick",
+            "modifier":[
+                {"type":"minecraft:set_lore","mode":"replace_all","lore":["one"]},
+                {"type":"minecraft:set_lore","mode":"append","lore":[{"text":"two"}]}]}]}]});
+        let drops = ctx(&items, None, &props, "").evaluate(&table, &mut LegacyRandom::new(1));
+        let saved = crate::item_data::encode_components(&drops[0]).expect("components");
+        let saved = horizon_client_core::scoreboard::tag_to_json(&saved);
+        assert_eq!(saved["minecraft:lore"], json!(["one", {"text": "two"}]));
+    }
+
     /// `/loot give` and every other table this engine rolls: set_name and
     /// set_components reach the stack, as they do in a chest's roll.
     #[test]
