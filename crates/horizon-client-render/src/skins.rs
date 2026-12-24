@@ -3088,6 +3088,7 @@ mod tests {
         let other = RsaPrivateKey::generate(1024).unwrap();
         let signature = base64::engine::general_purpose::STANDARD
             .encode(key.sign(SignatureHash::Sha1, b"value").unwrap());
+        let key_again = key.public.clone();
         for (keys, expected) in [
             (vec![], super::Signature::Invalid),
             (vec![key.public.clone()], super::Signature::Signed),
@@ -3101,6 +3102,17 @@ mod tests {
                 );
             }
         }
+        // A repeated question is answered from memory, without asking RSA again: plant an
+        // answer the check never gives for a signed property, and it comes back.
+        let keys = [key_again];
+        let ask = || super::verify_property("value", Some(&signature), &keys);
+        assert_eq!(ask(), super::Signature::Signed);
+        super::VERIFIED.with_borrow_mut(|(_, known)| {
+            let asked = ("value".to_owned(), signature.clone());
+            assert_eq!(known.get(&asked), Some(&super::Signature::Signed));
+            known.remember(asked, super::Signature::Unsigned, 0);
+        });
+        assert_eq!(ask(), super::Signature::Unsigned);
     }
 
     /// A remote profile whose `textures` signature the property keys do not
