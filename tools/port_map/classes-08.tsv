@@ -134,7 +134,7 @@ SetCustomDataFunction.run	port	crates/horizon-world/src/loot.rs::Context::run	se
 SetCustomModelDataFunction.apply	port	crates/horizon-world/src/loot.rs::list_operation	the four lists' replace_all, replace_section, insert and append, over the component the stack already carries
 SetCustomModelDataFunction.run	port	crates/horizon-world/src/loot.rs::Context::run	the set_custom_model_data arm: floats and colors drawn from their number providers, flags and strings as written
 SetCustomModelDataFunction.validate	skip:data		validation at datapack load
-SetEnchantmentsFunction.run	port	crates/horizon-world/src/loot.rs::Context::run	set_enchantments arm
+SetEnchantmentsFunction.run	port	crates/horizon-world/src/loot.rs::Context::run	set_enchantments arm; the block, gift and barter engine runs it in `crates/horizon-items/src/items.rs::LootContext::modifiers`
 SetEnchantmentsFunction.validate	skip:data		validation at datapack load
 SetEnchantmentsFunction.Builder	skip:java		builder
 SetFireworkExplosionFunction.apply	missing		minor: no vanilla loot table uses set_firework_explosion

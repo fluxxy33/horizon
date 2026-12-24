@@ -3283,6 +3283,38 @@ impl<R: RandomSource> LootContext<'_, R> {
                     let remaining = (Self::number(&f["damage"], random) + base).clamp(0.0, 1.0);
                     stack.damage = ((1.0 - remaining) * max as f32).floor() as u32;
                 }
+                // SetEnchantmentsFunction: a book becomes an enchanted book; each
+                // level is set, or with `add` added, and kept in 0..=255 (0
+                // removes the enchantment).
+                "minecraft:set_enchantments" => {
+                    let provided: Vec<(String, i32)> = f["enchantments"]
+                        .as_object()
+                        .into_iter()
+                        .flatten()
+                        .map(|(id, level)| (loot_namespaced(id), Self::int_number(level, random)))
+                        .collect();
+                    if &*stack.item == "minecraft:book" {
+                        stack.item = Arc::from("minecraft:enchanted_book");
+                    }
+                    let mut levels = stack.crafting_enchantments().to_vec();
+                    for (id, provided) in provided {
+                        let slot = levels.iter().position(|(name, _)| **name == *id);
+                        let base = match slot {
+                            Some(slot) if f["add"].as_bool() == Some(true) => levels[slot].1 as i32,
+                            _ => 0,
+                        };
+                        let level = base.saturating_add(provided).clamp(0, 255) as u32;
+                        match slot {
+                            Some(slot) if level == 0 => {
+                                levels.remove(slot);
+                            }
+                            Some(slot) => levels[slot].1 = level,
+                            None if level > 0 => levels.push((Arc::from(id), level)),
+                            None => {}
+                        }
+                    }
+                    stack.set_crafting_enchantments(levels);
+                }
                 "minecraft:apply_bonus" => {
                     let level = self.bonus_level(f["enchantment"].as_str().unwrap_or(""), random);
                     let count = stack.count as i32;
@@ -7128,6 +7160,33 @@ mod tests {
                 .get("minecraft:custom_data")
                 .and_then(|t| t.get("kept")),
             Some(&horizon_core::nbt::Tag::Int(1))
+        );
+    }
+
+    /// `SetEnchantmentsFunction` sets, adds and removes levels, and turns a
+    /// book into an enchanted book.
+    #[test]
+    fn set_enchantments_sets_adds_and_removes_levels() {
+        let items = Items::for_tests(HashMap::new());
+        let props = horizon_world::chunk::BlockProperties::new();
+        let roll = |item: &str| {
+            let table = json!({"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":item,
+            "modifier":[
+                {"type":"minecraft:set_enchantments",
+                 "enchantments":{"minecraft:sharpness":3,"minecraft:unbreaking":2}},
+                {"type":"minecraft:set_enchantments","add":true,
+                 "enchantments":{"minecraft:sharpness":300,"minecraft:unbreaking":-2}}]}]}]});
+            ctx(&items, None, &props, "")
+                .evaluate(&table, &mut LegacyRandom::new(1))
+                .remove(0)
+        };
+        let sword = roll("minecraft:iron_sword");
+        assert_eq!(sword.enchantments(), [("minecraft:sharpness".into(), 255)]);
+        let book = roll("minecraft:book");
+        assert_eq!(&*book.item, "minecraft:enchanted_book");
+        assert_eq!(
+            book.crafting_enchantments(),
+            [("minecraft:sharpness".into(), 255)]
         );
     }
 
