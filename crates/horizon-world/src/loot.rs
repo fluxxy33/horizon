@@ -2753,6 +2753,9 @@ impl<R: RandomSource> Context<'_, R> {
         match v {
             Value::Number(_) => int_value(v).unwrap_or(0) as i32,
             Value::Object(_) => match v["type"].as_str().unwrap_or("") {
+                "minecraft:conditional"
+                | "minecraft:number_dispatcher"
+                | "minecraft:weighted_list" => self.chosen_number(v).map_or(0, |v| self.int(v)),
                 "minecraft:constant" => self.int(&v["value"]),
                 "minecraft:uniform" => {
                     let min = self.int(&v["min"]);
@@ -2769,10 +2772,42 @@ impl<R: RandomSource> Context<'_, R> {
             _ => 0,
         }
     }
+    /// The provider a `conditional`, a `number_dispatcher` or a
+    /// `weighted_list` picks; none reads as 0.
+    fn chosen_number<'v>(&mut self, v: &'v Value) -> Option<&'v Value> {
+        let _level = nesting::enter()?;
+        match v["type"].as_str()? {
+            "minecraft:conditional" if self.condition(&v["condition"]) => v.get("on_true"),
+            "minecraft:conditional" => v.get("on_false"),
+            "minecraft:number_dispatcher" => v["cases"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|case| self.condition(&case["condition"]))
+                .map_or(v.get("default"), |case| case.get("value")),
+            _ => {
+                let entries = v["distribution"].as_array()?;
+                let weight = |e: &Value| e["weight"].as_i64().unwrap_or(1).max(0) as i32;
+                let total = entries.iter().map(weight).fold(0, i32::saturating_add);
+                if total == 0 {
+                    return None;
+                }
+                let mut pick = self.random.next_int_bound(total).unwrap_or(0);
+                let chosen = entries.iter().find(|e| {
+                    pick -= weight(e);
+                    pick < 0
+                })?;
+                chosen.get("data")
+            }
+        }
+    }
     fn float(&mut self, v: &Value) -> f32 {
         match v {
             Value::Number(n) => n.as_f64().unwrap_or(0.) as f32,
             Value::Object(_) => match v["type"].as_str().unwrap_or("") {
+                "minecraft:conditional"
+                | "minecraft:number_dispatcher"
+                | "minecraft:weighted_list" => self.chosen_number(v).map_or(0., |v| self.float(v)),
                 "minecraft:constant" => self.float(&v["value"]),
                 "minecraft:uniform" => {
                     let min = self.float(&v["min"]);
@@ -5841,6 +5876,59 @@ mod native_kinds_tests {
             .map(|stack| stack.count)
             .collect();
         assert_eq!(counts, [64, 64, 2]);
+    }
+
+    /// A count picked by a condition, by the first case that holds, or by
+    /// weight.
+    #[test]
+    fn a_count_reads_a_choosing_provider() {
+        let chance = |n: i32| format!(r#"{{"type":"minecraft:random_chance","chance":{n}}}"#);
+        let (never, always) = (chance(0), chance(1));
+        for (provider, expected) in [
+            (
+                format!(
+                    r#"{{"type":"minecraft:conditional","condition":{always},"on_true":5,"on_false":2}}"#
+                ),
+                5,
+            ),
+            (
+                format!(
+                    r#"{{"type":"minecraft:conditional","condition":{never},"on_true":5,"on_false":2}}"#
+                ),
+                2,
+            ),
+            (
+                format!(
+                    r#"{{"type":"minecraft:number_dispatcher","default":9,"cases":[
+                    {{"condition":{never},"value":3}},{{"condition":{always},"value":4}}]}}"#
+                ),
+                4,
+            ),
+            (
+                format!(
+                    r#"{{"type":"minecraft:number_dispatcher","default":9,"cases":[
+                    {{"condition":{never},"value":3}}]}}"#
+                ),
+                9,
+            ),
+            (
+                r#"{"type":"minecraft:weighted_list","distribution":[
+                    {"data":3,"weight":0},{"data":7,"weight":2}]}"#
+                    .to_owned(),
+                7,
+            ),
+        ] {
+            let data = table(
+                "choice_numbers",
+                &format!(
+                    r#"{{"pools":[{{"rolls":1,"entries":[{{"type":"minecraft:item","name":"minecraft:stick",
+                        "modifier":{{"type":"minecraft:set_count","count":{provider}}}}}]}}]}}"#
+                ),
+            );
+            let mut random = LegacyRandom::new(1);
+            let items = data.roll("minecraft:test", &mut random, 0.0, None, None);
+            assert_eq!(items[0].count, expected, "{provider}");
+        }
     }
 
     /// `SetAttributesFunction`: a modifier replaces the entry with its
