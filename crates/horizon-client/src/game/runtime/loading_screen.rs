@@ -267,6 +267,12 @@ impl Loading {
             Ok(r) => {
                 self.window = Some(r.surface_window().clone());
                 self.renderer = Some(r);
+                // Before the loader is asked: a menu that is ready already waits for it.
+                horizon_client::ui_theme::start_boot(
+                    self.boot_volume(),
+                    &self.vanilla_root,
+                    &self.settings.sound_device,
+                );
             }
             Err(e) => {
                 self.error = Some(e);
@@ -439,10 +445,18 @@ impl Loading {
             event_loop.exit();
             return;
         }
-        if let Err(error) = self
-            .poll_menu_resources()
-            .and_then(|()| self.recover_device(event_loop))
-        {
+        // The boot animation plays out before the menu takes the window. The loader works on
+        // meanwhile; what it publishes waits in its channel. Runs nobody watches don't wait.
+        let watched = self
+            .options
+            .as_ref()
+            .is_some_and(|o| o.benchmark.is_none() && !o.offscreen);
+        let polled = if watched && horizon_client::ui_theme::boot_playing() {
+            Ok(())
+        } else {
+            self.poll_menu_resources()
+        };
+        if let Err(error) = polled.and_then(|()| self.recover_device(event_loop)) {
             self.error = Some(error);
             event_loop.exit();
             return;

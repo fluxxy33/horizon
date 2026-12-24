@@ -750,28 +750,36 @@ const BOOT_GLOW: u32 = 0x5AB4FF;
 /// When the first boot frame was drawn: the animation's clock.
 static BOOT_START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
+/// How long the boot screen stays up at least: the wordmark and its tagline have settled by
+/// 1.9 s, then half a second to read them.
+const BOOT_LENGTH: std::time::Duration = std::time::Duration::from_millis(2400);
+
+/// Starts the boot animation's clock and its sound, once; returns when it started.
+/// The sound is the player's own Minecraft beacon activation from the prepared resources at
+/// `root`, at `volume` (the master volume, 0..1) on the output named `device` (the player's
+/// pick; empty for the system default).
+pub fn start_boot(volume: f32, root: &Path, device: &str) -> std::time::Instant {
+    *BOOT_START.get_or_init(|| {
+        if volume > 0.0 {
+            crate::audio::play_once(root.to_owned(), BOOT_SOUND, volume, 3.0, device.to_owned());
+        }
+        std::time::Instant::now()
+    })
+}
+
+/// Whether the boot animation has started and not played out yet.
+pub fn boot_playing() -> bool {
+    BOOT_START
+        .get()
+        .is_some_and(|start| start.elapsed() < BOOT_LENGTH)
+}
+
 /// The boot screen while the menu is not ready yet: on pure black, the
 /// wordmark decodes from glowing blocks into its letters, left to right, then
 /// cools to white with its tagline (about two seconds, then it holds).
-/// Its sound, the player's own Minecraft beacon activation from the prepared resources at
-/// `root`, starts with the first frame at `volume` (the master volume, 0..1) on the output
-/// named `device` (the player's pick; empty for the system default).
+/// The first frame starts it ([`start_boot`]).
 pub fn draw_boot(atlas: &HudAtlas, batch: &mut HudBatch, volume: f32, root: &Path, device: &str) {
-    let t = BOOT_START
-        .get_or_init(|| {
-            if volume > 0.0 {
-                crate::audio::play_once(
-                    root.to_owned(),
-                    BOOT_SOUND,
-                    volume,
-                    3.0,
-                    device.to_owned(),
-                );
-            }
-            std::time::Instant::now()
-        })
-        .elapsed()
-        .as_secs_f32();
+    let t = start_boot(volume, root, device).elapsed().as_secs_f32();
     draw_boot_at(atlas, batch, t);
 }
 
