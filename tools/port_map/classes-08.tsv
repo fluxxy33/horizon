@@ -119,7 +119,7 @@ LootItemConditionalFunction.apply	port	crates/horizon-world/src/loot.rs::Context
 LootItemConditionalFunction.commonFields	skip:java		codec fields
 LootItemFunction.decorate	port	crates/horizon-world/src/loot.rs::Context::modify	function applied to a drop
 ModifyContainerContents.run	missing		minor: no vanilla loot table uses modify_contents
-SequenceFunction.compose	port	crates/horizon-world/src/loot.rs::Context::run	sequence arm
+SequenceFunction.compose	port	crates/horizon-world/src/loot.rs::Context::run	sequence arm; the block, gift and barter engine runs it in `crates/horizon-items/src/items.rs::LootContext::modifiers`
 SetAttributesFunction	missing		minor: set_attributes is not ported; no vanilla loot table uses it
 SetAttributesFunction.ModifierBuilder.build	skip:java		builder
 SetBannerPatternFunction.run	port	crates/horizon-world/src/loot.rs::Context::run	the set_banner_pattern arm: the table's layers replace the component's list, or with append follow it; `crates/horizon-items/src/item_data.rs::StackData::set_loot_component` dresses the banner from the component

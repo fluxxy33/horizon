@@ -3242,6 +3242,12 @@ impl<R: RandomSource> LootContext<'_, R> {
                 continue;
             }
             match f["type"].as_str().or(f["function"].as_str()).unwrap_or("") {
+                // SequenceFunction: its functions in order, as one modifier.
+                "minecraft:sequence" => {
+                    if self.modifiers(&f["functions"], stack, random) {
+                        return true;
+                    }
+                }
                 "minecraft:set_count" => {
                     let n = Self::int_number(&f["count"], random);
                     let base = if f["add"].as_bool() == Some(true) {
@@ -6371,6 +6377,25 @@ mod tests {
                 .evaluate(&leaves, &mut random)
                 .is_empty()
         );
+    }
+
+    /// `SequenceFunction` runs its functions in order, under its own condition.
+    #[test]
+    fn a_sequence_runs_each_of_its_functions() {
+        let items = Items::for_tests(HashMap::new());
+        let props = horizon_world::chunk::BlockProperties::new();
+        let count = |chance: f32| {
+            let table = json!({"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:stick",
+            "modifier":[
+                {"type":"minecraft:sequence",
+                 "condition":{"type":"minecraft:random_chance","chance":chance},
+                 "functions":[
+                    {"type":"minecraft:set_count","count":5},
+                    {"type":"minecraft:set_count","count":2,"add":true}]}]}]}]});
+            ctx(&items, None, &props, "").evaluate(&table, &mut LegacyRandom::new(1))[0].count
+        };
+        assert_eq!(count(1.0), 7);
+        assert_eq!(count(0.0), 1);
     }
 
     #[test]
