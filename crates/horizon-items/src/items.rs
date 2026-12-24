@@ -2651,8 +2651,12 @@ impl<R: RandomSource> LootContext<'_, R> {
                     let p = Self::number(o.get("p").unwrap_or(&Value::Null), random);
                     (0..n).filter(|_| random.next_float() < p).count() as f32
                 }
+                "minecraft:from_int" => {
+                    Self::int_number(o.get("input").unwrap_or(&Value::Null), random) as f32
+                }
                 // An unknown type gives 0, as in loot.rs `int` and `float`.
-                _ => 0.0,
+                _ => horizon_world::loot::number_math::float(v, |x| Self::number(x, random))
+                    .unwrap_or(0.0),
             },
             _ => 0.0,
         }
@@ -2671,6 +2675,12 @@ impl<R: RandomSource> LootContext<'_, R> {
             } else {
                 min + random.next_int_bound(max - min + 1).unwrap_or(0)
             };
+        }
+        if v["type"].as_str() == Some("minecraft:from_float") {
+            return Self::number(&v["input"], random) as i32;
+        }
+        if let Some(n) = horizon_world::loot::number_math::int(v, |x| Self::int_number(x, random)) {
+            return n;
         }
         // An int provider's constant goes through Codec.INT, which takes
         // `Number.intValue`: 2.5 is 2 and -2.5 is -2, not rounded.
@@ -7086,6 +7096,19 @@ mod tests {
             let drops = ctx(&items, None, &props, "").evaluate(&table, &mut LegacyRandom::new(1));
             assert!(drops.is_empty(), "active={active}");
         }
+    }
+
+    /// A count may be computed from other providers.
+    #[test]
+    fn a_count_reads_an_arithmetic_provider() {
+        let items = Items::for_tests(HashMap::new());
+        let props = horizon_world::chunk::BlockProperties::new();
+        let table = json!({"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:stick",
+            "modifier":{"type":"minecraft:set_count","count":
+                {"type":"minecraft:add","inputs":[2, {"type":"minecraft:from_float","input":
+                    {"type":"minecraft:mul","inputs":[1.5, 3.0]}}]}}}]}]});
+        let drops = ctx(&items, None, &props, "").evaluate(&table, &mut LegacyRandom::new(1));
+        assert_eq!(drops[0].count, 6);
     }
 
     /// `SetComponentsFunction`/`applyComponentsAndValidate`: a patch that
