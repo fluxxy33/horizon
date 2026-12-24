@@ -355,11 +355,6 @@ pub(super) fn run_loading(
     // The loading screen's renderer opens beside the loader: its block textures are planned
     // for that GPU's sprite arrays.
     horizon_client::gfx::expect_adapter();
-    // The boot screen's language, from the strings compiled in, until the menu loads the rest.
-    horizon_client::lang::set(horizon_client::lang::Language::load(
-        &[],
-        &settings.language,
-    ));
     let (receiver, loader) = startup_menu::spawn_loader(
         &options,
         &settings,

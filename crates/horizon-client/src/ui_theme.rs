@@ -750,36 +750,28 @@ const BOOT_GLOW: u32 = 0x5AB4FF;
 /// When the first boot frame was drawn: the animation's clock.
 static BOOT_START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
-/// How long the boot screen stays up at least: the wordmark and its tagline have settled by
-/// 1.9 s, then half a second to read them.
-const BOOT_LENGTH: std::time::Duration = std::time::Duration::from_millis(2400);
-
-/// Starts the boot animation's clock and its sound, once; returns when it started.
-/// The sound is the player's own Minecraft beacon activation from the prepared resources at
-/// `root`, at `volume` (the master volume, 0..1) on the output named `device` (the player's
-/// pick; empty for the system default).
-pub fn start_boot(volume: f32, root: &Path, device: &str) -> std::time::Instant {
-    *BOOT_START.get_or_init(|| {
-        if volume > 0.0 {
-            crate::audio::play_once(root.to_owned(), BOOT_SOUND, volume, 3.0, device.to_owned());
-        }
-        std::time::Instant::now()
-    })
-}
-
-/// Whether the boot animation has started and not played out yet.
-pub fn boot_playing() -> bool {
-    BOOT_START
-        .get()
-        .is_some_and(|start| start.elapsed() < BOOT_LENGTH)
-}
-
 /// The boot screen while the menu is not ready yet: on pure black, the
 /// wordmark decodes from glowing blocks into its letters, left to right, then
 /// cools to white with its tagline (about two seconds, then it holds).
-/// The first frame starts it ([`start_boot`]).
+/// Its sound, the player's own Minecraft beacon activation from the prepared resources at
+/// `root`, starts with the first frame at `volume` (the master volume, 0..1) on the output
+/// named `device` (the player's pick; empty for the system default).
 pub fn draw_boot(atlas: &HudAtlas, batch: &mut HudBatch, volume: f32, root: &Path, device: &str) {
-    let t = start_boot(volume, root, device).elapsed().as_secs_f32();
+    let t = BOOT_START
+        .get_or_init(|| {
+            if volume > 0.0 {
+                crate::audio::play_once(
+                    root.to_owned(),
+                    BOOT_SOUND,
+                    volume,
+                    3.0,
+                    device.to_owned(),
+                );
+            }
+            std::time::Instant::now()
+        })
+        .elapsed()
+        .as_secs_f32();
     draw_boot_at(atlas, batch, t);
 }
 
@@ -965,40 +957,8 @@ fn draw_boot_at(atlas: &HudAtlas, batch: &mut HudBatch, t: f32) {
             alpha(mix(BOOT_GLOW, 0x9BA1A6, tag), tag),
             "Rust based minecraft client",
         );
-        let made_by = boot_credit(atlas);
-        let credit = micro();
-        ui.text_centered(
-            Face::Mono,
-            credit,
-            ui.w / 2.0,
-            ui.h - credit * 3.0,
-            alpha(0x7A8086, tag),
-            &made_by,
-        );
     }
     ui.finish();
-}
-
-/// Who made the boot animation.
-const BOOT_AUTHOR: &str = "Fluxxy";
-
-/// The credit under the boot animation, in the player's language. No pack font is loaded this
-/// early: a language Geist can't write gets the name alone instead of missing-glyph boxes.
-fn boot_credit(atlas: &HudAtlas) -> String {
-    let credit = crate::lang::tr("horizon.boot.credit", &[&BOOT_AUTHOR]);
-    let writable = with_cache(atlas, |c| {
-        c.fonts.as_ref().is_none_or(|fonts| {
-            let font = fonts.face(Face::Mono);
-            credit
-                .chars()
-                .all(|ch| ch.is_whitespace() || font.glyph_id(ch).0 != 0)
-        })
-    });
-    if writable {
-        credit
-    } else {
-        BOOT_AUTHOR.to_owned()
-    }
 }
 
 /// The vanilla sound under the boot animation: the beacon powering up.
@@ -1124,22 +1084,6 @@ mod tests {
             ((min + max) / 2.0 - w / 2.0).abs() < 1.0,
             "the wordmark is centred"
         );
-        reset_atlas();
-    }
-
-    #[test]
-    fn the_boot_credit_is_translated_where_the_boot_font_can_write_it() {
-        reset_atlas();
-        let atlas = HudAtlas::boot();
-        for (code, template, shown) in [
-            ("fr_fr", "Animation par %s", "Animation par Fluxxy"),
-            ("ja_jp", "アニメーション: %s", "Fluxxy"),
-        ] {
-            let entry = ("horizon.boot.credit".to_owned(), template.to_owned());
-            let language = crate::lang::Language::of(code, [entry]);
-            let (credit, _) = crate::lang::scoped(language, || boot_credit(&atlas));
-            assert_eq!(credit, shown, "{code}");
-        }
         reset_atlas();
     }
 
