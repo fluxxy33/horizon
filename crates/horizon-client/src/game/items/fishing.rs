@@ -20,7 +20,6 @@ use horizon_core::{
     random::{EntityRandom, LegacyRandom, LevelRandom, RandomSource},
 };
 use horizon_protocol::entity_data::{Value, serializer};
-use std::sync::Arc;
 
 #[path = "fishing/impact.rs"]
 mod impact;
@@ -903,33 +902,11 @@ impl Game<'_> {
                 biome.as_deref(),
                 hook.open_water,
             );
-            let mut caught: Vec<ItemStack> = items
+            // An empty stack is no item, whatever it was, but still gives its orb.
+            let (mut caught, emptied): (Vec<ItemStack>, Vec<ItemStack>) = items
                 .into_iter()
-                .map(|stack| {
-                    let mut item = ItemStack {
-                        stack_id: horizon_core::provenance::StackId::NONE,
-                        item: Arc::from(stack.item.as_str()),
-                        count: stack.count.max(1) as u32,
-                        damage: stack.damage.max(0) as u32,
-                        extra: None,
-                    };
-                    for (id, level) in &stack.enchantments {
-                        if &*item.item == "minecraft:enchanted_book" {
-                            horizon_client::item_data::set_level(
-                                &mut item.data_mut().stored_enchantments,
-                                id,
-                                (*level).max(0) as u32,
-                            );
-                        } else {
-                            item.enchant(id, (*level).max(0) as u32);
-                        }
-                    }
-                    if let Some(potion) = &stack.potion {
-                        item = item.with_potion(potion);
-                    }
-                    item
-                })
-                .collect();
+                .map(|stack| horizon_client::structure_blocks::loot_item_with_components(&stack))
+                .partition(|stack| stack.count > 0);
             // ItemFishedEvent may change the catch, rod damage, or cancel rewards.
             let mut rod_damage = if hook.on_ground { 2 } else { 1 };
             if let Some(player) = self.lan_acting_uuid
@@ -972,34 +949,31 @@ impl Game<'_> {
                     at,
                 );
             }
-            for item in caught.iter().cloned() {
-                let fish = self
-                    .res
-                    .items()
-                    .item_tags
-                    .get("minecraft:fishes")
-                    .is_some_and(|tags| tags.contains(&*item.item));
-                let (dx, dy, dz) = (
-                    owner.x - hook.position.x,
-                    owner.y - hook.position.y,
-                    owner.z - hook.position.z,
-                );
-                let v = [
-                    dx * 0.1,
-                    dy * 0.1 + (dx * dx + dy * dy + dz * dz).sqrt().sqrt() * 0.08,
-                    dz * 0.1,
-                ];
-                self.spawn_item(
-                    item,
-                    [hook.position.x, hook.position.y, hook.position.z],
-                    v,
-                    0,
-                );
+            for item in caught.iter().map(Some).chain(emptied.iter().map(|_| None)) {
+                if let Some(item) = item {
+                    let (dx, dy, dz) = (
+                        owner.x - hook.position.x,
+                        owner.y - hook.position.y,
+                        owner.z - hook.position.z,
+                    );
+                    let v = [
+                        dx * 0.1,
+                        dy * 0.1 + (dx * dx + dy * dy + dz * dz).sqrt().sqrt() * 0.08,
+                        dz * 0.1,
+                    ];
+                    self.spawn_item(
+                        item.clone(),
+                        [hook.position.x, hook.position.y, hook.position.z],
+                        v,
+                        0,
+                    );
+                }
                 let xp = hook.random.next_int_bound(6).unwrap_or(0) as u32 + 1;
                 // Vanilla constructs a single orb directly; ExperienceOrb.award
                 // would split it and draw a merge id from the level random.
                 self.add_orb([owner.x, owner.y + 0.5, owner.z + 0.5], xp);
-                if fish {
+                let fishes = self.res.items().item_tags.get("minecraft:fishes");
+                if item.is_some_and(|item| fishes.is_some_and(|tag| tag.contains(&*item.item))) {
                     self.award_custom_stat("fish_caught", 1);
                 }
             }
