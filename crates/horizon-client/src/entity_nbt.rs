@@ -27,6 +27,7 @@ mod mob_death;
 mod refs;
 mod saved_attributes;
 pub use refs::who_by_uuid;
+pub use saved_attributes::{EFFECTS_WITHOUT_MODIFIERS, mark_effects_without_modifiers};
 
 use {
     horizon_core::nbt::{Compound, JavaString, Tag},
@@ -1950,7 +1951,7 @@ pub fn put_live_attributes(map: &mut Compound, live: &crate::living_attributes::
     }
 }
 /// `AttributeInstance.Packed` of the attributes with a base or permanent
-/// modifier finalizeSpawn set (or a command or a load did), with their ids.
+/// modifier finalizeSpawn set (or a command, a load or an effect did), with their ids.
 pub fn attribute_entries(m: &Mob) -> Vec<(String, Tag)> {
     use crate::mobs::finalize::{self, Attr, Op};
     let Some(a) = m.extra.attributes.as_deref() else {
@@ -1975,13 +1976,16 @@ pub fn attribute_entries(m: &Mob) -> Vec<(String, Tag)> {
                 ])
             })
             .collect();
-        if modifiers.is_empty() && !a.bases.iter().any(|(b, _)| *b == attr) {
+        if modifiers.is_empty()
+            && !a.bases.iter().any(|(b, _)| *b == attr)
+            && !a.made.contains(&attr)
+        {
             continue;
         }
         let id = format!("minecraft:{}", attr.name());
         let mut entry = vec![
             ("id", string(&id)),
-            ("base", Tag::Double(finalize::base_value(m, attr).to_bits())),
+            ("base", Tag::Double(finalize::made_base(m, attr).to_bits())),
         ];
         if !modifiers.is_empty() {
             entry.push(("modifiers", Tag::List(modifiers)));
@@ -2400,6 +2404,8 @@ fn mob_from_nbt_at(
                     || !Attr::ALL.iter().any(|a| a.id() == id))
         });
     }
+    // Before Health: an earlier build saved the hearts of a Health Boost with it.
+    saved_attributes::restore_effect_modifiers(&mut m, tag);
     m.health = float(tag.get("Health")).map_or(m.attrs.max_health, |h| h as f32);
     // setHealth clamps it to the max health the save left, before anything
     // later in the load (a wolf's taming) changes that.
@@ -4415,7 +4421,7 @@ pub fn armor_stand_to_nbt(a: &ArmorStand, uuid: [i32; 4], raw: Option<&Tag>) -> 
         put(
             &mut tag,
             "CustomName",
-            crate::scoreboard::json_to_tag(&name.component()),
+            crate::scoreboard::component_tag(&name.component()),
         );
     }
     put(&mut tag, "Health", Tag::Float(a.health.to_bits()));
@@ -5211,6 +5217,7 @@ pub fn apply_item_components(m: &mut Mob, stack: &crate::items::ItemStack) {
             .and_then(item_from_nbt)
     {
         m.extra.set_body_stack(Some(body));
+        crate::mobs::finalize::guarantee_equipped_drop(m, horizon_items::equipment::BODY);
     }
     if let Some(name) = stack.custom_name() {
         m.custom_name = Some(name);
