@@ -608,6 +608,44 @@ fn a_mods_tag_entries_that_name_nothing_leave_the_others() {
     assert!(error.to_string().contains("minecraft:x"), "{error}");
 }
 
+/// `SequenceFunction.INLINE_CODEC` and `GroupSlotSource.INLINE_CODEC`: a tag stands where one
+/// modifier or slot source goes, but not in a list.
+#[test]
+fn a_modifier_or_slot_source_field_takes_a_tag() {
+    let graph = |registry: Registry, element: &str, entry: Value| {
+        let mut graph = Graph::default();
+        graph.values.insert(
+            Key::element(registry, "p:one".into()),
+            json!({"type": element}),
+        );
+        graph.values.insert(
+            Key::element(Registry::Table, "p:table".into()),
+            json!({"pools": [{"rolls": 1, "entries": [entry]}]}),
+        );
+        let tag = Key {
+            registry,
+            id: "p:all".into(),
+            tag: true,
+        };
+        graph.tags.insert(tag, vec![("p:one".into(), true)]);
+        graph.validate().is_ok()
+    };
+    let modifier = |modifier: Value| {
+        let entry =
+            json!({"type": "minecraft:item", "name": "minecraft:stick", "modifier": modifier});
+        graph(Registry::Modifier, "minecraft:discard", entry)
+    };
+    let slots = |source: Value| {
+        let entry = json!({"type": "minecraft:slots", "slot_source": source});
+        graph(Registry::Slots, "minecraft:empty", entry)
+    };
+    for accepts in [&modifier as &dyn Fn(Value) -> bool, &slots] {
+        assert!(accepts(json!("#p:all")));
+        assert!(!accepts(json!("#p:absent")));
+        assert!(!accepts(json!(["#p:all"])));
+    }
+}
+
 #[test]
 fn a_skipped_registered_override_respects_the_packs_filter() {
     use horizon_assets::resource_source::Resource;

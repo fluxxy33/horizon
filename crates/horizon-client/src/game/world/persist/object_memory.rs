@@ -595,6 +595,9 @@ impl Game<'_> {
             own,
             &self.items().component_defaults,
         )?;
+        if let Tag::Compound(c) = &mut tag {
+            c.remove(&entity_nbt::EFFECTS_WITHOUT_MODIFIERS.into());
+        }
         self.resolve_loaded_profession(&mut m);
         if horizon_client::mobs::camel::is_camel(m.species()) {
             horizon_client::mobs::camel::finish_load(&mut m, self.world.game_time);

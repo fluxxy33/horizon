@@ -104,6 +104,64 @@ class ArtifactFileTests(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertIn("tick 2", out.getvalue())
 
+    def test_jsonl_keeps_unicode_separators_inside_nbt_strings(self):
+        def rows(separator):
+            return [{"tick": tick, "dimension": "minecraft:overworld",
+                     "block_entities": [{"type": "minecraft:chest", "pos": [0, 64, 0],
+                                         "data": {"$c": {"Note": {"$str": "before" + separator + "after"}}}}]}
+                    for tick in (1, 2)]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            left, right = Path(tmp) / "run1.jsonl", Path(tmp) / "run2.jsonl"
+            def write(path, separator, escaped=False, newline="\n", reverse=False):
+                entries = rows(separator)
+                if reverse:
+                    entries.reverse()
+                path.write_bytes((newline + newline.join(json.dumps(row, ensure_ascii=escaped)
+                                                          for row in entries) + newline).encode("utf-8"))
+
+            write(left, "\u2028")
+            for separator, escaped, newline, reverse, expected in (
+                ("\u2028", False, "\n", False, 0),
+                ("\u2028", True, "\n", True, 0),
+                ("\u2028", False, "\r\n", True, 0),
+                ("\u2029", False, "\n", False, 1),
+                ("\u0085", False, "\r\n", True, 1),
+            ):
+                with self.subTest(separator=repr(separator), escaped=escaped, newline=repr(newline)):
+                    write(right, separator, escaped, newline, reverse)
+                    result = subprocess.run(
+                        [sys.executable, repeatability.__file__, "check", str(left), str(right), "--json"],
+                        capture_output=True, text=True, timeout=10,
+                    )
+                    self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+                    self.assertEqual(result.stderr, "")
+                    report = json.loads(result.stdout)
+                    self.assertEqual(report["identical"], expected == 0)
+                    if expected:
+                        self.assertIn("tick 1 (minecraft:overworld), block_entities[0].data.$c.Note.$str:",
+                                      report["first_difference"])
+                    else:
+                        self.assertIsNone(report["first_difference"])
+                    self.assertTrue(repeatability.load_artifact(left)[1])
+                    self.assertTrue(repeatability.load_artifact(right)[1])
+
+    def test_physical_jsonl_lines_preserve_malformed_log_and_plain_text_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            left, right = Path(tmp) / "a.log", Path(tmp) / "b.log"
+            left.write_bytes(b'{"tick":1}\r\n\r\nnot JSON\r\n')
+            right.write_bytes(b'{"tick":1}\n\nnot JSON\n')
+            self.assertFalse(repeatability.load_artifact(left)[1])
+            self.assertFalse(repeatability.load_artifact(right)[1])
+            self.assertEqual(repeatability.compare_artifacts(left, right), (True, None))
+            right.write_text('{"tick":1}\n\nchanged text\n', encoding="utf-8")
+            self.assertEqual(repeatability.compare_artifacts(left, right),
+                             (False, ("line 3", "<line>", "not JSON", "changed text")))
+            left.write_text("one\ntwo\n", encoding="utf-8")
+            right.write_text("one\nthree\n", encoding="utf-8")
+            self.assertEqual(repeatability.compare_artifacts(left, right),
+                             (False, ("line 2", "<line>", "two", "three")))
+
     def test_check_compares_json_scalars_as_values(self):
         cases = [
             ('"a"', r'"\u0061"', 0, None),
