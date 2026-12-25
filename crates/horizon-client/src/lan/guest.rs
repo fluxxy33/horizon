@@ -498,6 +498,8 @@ pub struct Guest {
     /// The last accepted move hovered where the client can't fall yet (`Hub::hover_excused`): it
     /// floats once that deadline passes, with no new move needed.
     pub hover_excused: bool,
+    /// The last hub tick a mod's hold (`Hub::hold_up`) counts in.
+    pub held_up_until: Option<u64>,
     /// The same for the vehicle the player drives (`clientVehicleIsFloating`,
     /// `aboveGroundVehicleTickCount`), with that vehicle's gravity
     /// (`getMaximumFlyingTicks(lastVehicle)`) and whether its last accepted
@@ -1213,6 +1215,7 @@ impl Guest {
             client_is_floating: false,
             above_ground_ticks: 0,
             hover_excused: false,
+            held_up_until: None,
             vehicle_floating: false,
             above_ground_vehicle_ticks: 0,
             vehicle_gravity: 0.0,
