@@ -3334,7 +3334,10 @@ impl<R: RandomSource> LootContext<'_, R> {
                 // SetOminousBottleAmplifierFunction: kept in 0..=4.
                 "minecraft:set_ominous_bottle_amplifier" => {
                     let amplifier = Self::int_number(&f["amplifier"], random).clamp(0, 4);
-                    stack.data_mut().ominous_amplifier = Some(amplifier as u8);
+                    let data = stack.data_mut();
+                    // The new value replaces an earlier removal.
+                    data.set_other("!minecraft:ominous_bottle_amplifier", None);
+                    data.ominous_amplifier = Some(amplifier as u8);
                 }
                 // CopyBlockState: the listed properties of the broken block
                 // become the item's `block_state` component.
@@ -6541,6 +6544,34 @@ mod tests {
         let mut expected = LegacyRandom::new(7);
         expected.next_float();
         assert_eq!(random.next_long(), expected.next_long());
+    }
+
+    /// `SetOminousBottleAmplifierFunction` after the component was removed leaves
+    /// the amplifier alone in the patch.
+    #[test]
+    fn set_ominous_bottle_amplifier_replaces_a_removal() {
+        use horizon_core::nbt::Tag;
+        let mut items = Items::for_tests(HashMap::new());
+        let Tag::Compound(prototype) = horizon_client_core::scoreboard::json_to_tag(
+            &json!({"minecraft:ominous_bottle_amplifier":0}),
+        ) else {
+            unreachable!()
+        };
+        items.component_defaults = Arc::new(HashMap::from([(
+            "minecraft:ominous_bottle".to_owned(),
+            prototype,
+        )]));
+        let props = horizon_world::chunk::BlockProperties::new();
+        let table = json!({"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:ominous_bottle",
+            "modifier":[
+                {"type":"minecraft:set_components","components":{"!minecraft:ominous_bottle_amplifier":{}}},
+                {"type":"minecraft:set_ominous_bottle_amplifier","amplifier":3}]}]}]});
+        let drops = ctx(&items, None, &props, "").evaluate(&table, &mut LegacyRandom::new(1));
+        let saved = crate::item_data::encode_components(&drops[0]).expect("components");
+        assert_eq!(
+            horizon_client_core::scoreboard::tag_to_json(&saved),
+            json!({"minecraft:ominous_bottle_amplifier": 3})
+        );
     }
 
     /// `SetOminousBottleAmplifierFunction` keeps the amplifier in 0 to 4.
