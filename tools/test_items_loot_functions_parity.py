@@ -5,7 +5,8 @@
 version of to the world's. Each case is one loot table with one entry and a list of
 functions, on a random sequence of its own. `/loot replace block` rolls it into a chest
 and `data get` reports the whole block entity. The block cases replace a wool's own
-table, break it and read the dropped item. Every record is compared whole, with no
+table, break it and read the dropped item. The tool cases mine one wool with each tool:
+its table has a pool per `match_tool` predicate, so the chest shows which ones hold. Every record is compared whole, with no
 masks. `test_loot_functions_parity` holds the same functions in the world's engine.
 """
 import sys
@@ -111,6 +112,35 @@ BLOCKS = [
     ('gray', 'map', [VILLAGE, MAP_ONLY]),
     ('light_gray', 'map', [NOWHERE, MAP_ONLY]),
 ]
+def enchanted(**entry):
+    return {'predicates': {'minecraft:enchantments': [entry]}}
+
+
+# Each `match_tool` predicate and the item its pool drops.
+PREDICATES = {
+    'stone': {},
+    'dirt': {'items': 'iron_axe'},
+    'sand': {'items': ['minecraft:shears', 'minecraft:iron_axe']},
+    'gravel': {'items': ['minecraft:shears']},
+    'clay': {'items': '#minecraft:axes'},
+    'coal': {'count': 1},
+    'flint': {'count': {'min': 2}},
+    'stick': enchanted(),
+    'bone': enchanted(levels={'min': 3}),
+    'string': enchanted(levels=2),
+    'feather': enchanted(enchantments='sharpness'),
+    'leather': enchanted(enchantments=['minecraft:unbreaking', 'sharpness'], levels={'max': 2}),
+    'paper': enchanted(enchantments='#minecraft:exclusive_set/damage', levels={'min': 2, 'max': 3}),
+    'brick': {'components': {'minecraft:custom_name': 'Keep'}},
+    'sugar': {'components': {'custom_name': 'Other'}},
+    'wheat': {'components': {'minecraft:max_damage': 250}},
+    'egg': {'components': {'minecraft:lore': ['x']}},
+    'slime_ball': {'items': 'minecraft:iron_axe', **enchanted(enchantments='minecraft:sharpness')},
+}
+TOOLS = ['stick', 'shears', 'iron_axe', 'iron_axe[custom_name="Keep"]', 'iron_axe[custom_name="Other"]',
+         'iron_axe[enchantments={sharpness:3}]', 'iron_axe[enchantments={smite:2}]',
+         'iron_axe[enchantments={unbreaking:2,sharpness:1},custom_name="Keep"]', 'iron_axe[lore=["x"]]',
+         'enchanted_book[stored_enchantments={sharpness:3}]']
 PACK_FILES = {
     **shared.PACK_FILES,
     'item_modifier/lf_drop.json': DISCARD,
@@ -129,6 +159,10 @@ def loot_tables():
               for i, (_, name, functions) in enumerate(CASES)}
     for color, name, functions in BLOCKS:
         tables[f'minecraft:blocks/{color}_wool'] = table('block', name, functions, f'parity:{color}')
+    tables['minecraft:blocks/brown_wool'] = {'type': 'minecraft:block', 'pools': [
+        {'rolls': 1, 'condition': {'type': 'minecraft:match_tool', 'predicate': predicate},
+         'entries': [{'type': 'minecraft:item', 'name': f'minecraft:{drop}'}]}
+        for drop, predicate in PREDICATES.items()]}
     return tables
 
 
@@ -164,6 +198,12 @@ def program():
         cmd(f'/setblock {at} air destroy', f'{color}: break', 1)
         cmd(f'/data get entity {drops} Item', f'{color}: drop', admission=False)
         cmd(f'/kill {drops}', f'{color}: clear', admission=False)
+    cmd('/setblock 14 207 14 brown_wool', 'tools: place', 1)
+    for i, tool in enumerate(TOOLS):
+        at = f'{1 + 2 * (i % 7)} 207 {9 + 2 * (i // 7)}'
+        cmd(f'/setblock {at} chest', f'{tool}: place', 1)
+        cmd(f'/loot replace block {at} container.0 27 mine 14 207 14 {tool}', f'{tool}: roll', admission=False)
+        cmd(f'/data get block {at}', f'{tool}: chest', admission=False)
     cmd('/forceload remove 0 0 15 31', 'cleanup-force', 2)
     return ops
 
