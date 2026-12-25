@@ -117,7 +117,8 @@ def world_info(world):
     level = read_dat(os.path.join(world, 'level.dat'))['Data']
     settings = os.path.join(world, 'data', 'minecraft', 'world_gen_settings.dat')
     seed = read_dat(settings)['data'].get('seed') if os.path.exists(settings) else None
-    return seed, (level.get('spawn') or {}).get('pos')
+    spawn = level.get('spawn') or {}
+    return seed, spawn.get('pos'), spawn.get('dimension', 'minecraft:overworld')
 
 
 def region_folder(world, dimension):
@@ -314,10 +315,13 @@ def main():
     if args.noise:
         worlds['C'] = args.noise
     info = {k: world_info(w) for k, w in worlds.items()}
-    for k, (seed, spawn) in info.items():
-        print('%s: seed %s, spawn %s  (%s)' % (k, seed, spawn, worlds[k]))
+    for k, (seed, spawn, dimension) in info.items():
+        print('%s: seed %s, spawn %s in %s  (%s)' % (k, seed, spawn, dimension, worlds[k]))
     if info['A'][0] != info['B'][0] or info['A'][1] != info['B'][1]:
         print('MISMATCH: the seed or the spawn differs between A and B')
+        ok = False
+    if info['A'][2] != info['B'][2]:
+        print('MISMATCH: the spawn dimension differs between A and B')
         ok = False
     folders = {k: region_folder(w, args.dimension) for k, w in worlds.items()}
     missing = [k for k, folder in folders.items() if folder is None]
