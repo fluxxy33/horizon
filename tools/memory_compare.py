@@ -32,10 +32,11 @@ def main(argv=None):
                     help="results dir containing run records or Callgrind files (or its parent)")
     ap.add_argument("--higher-better", action="append", default=[],
                     help="metric-key substring that is higher-is-better (repeatable)")
-    ap.add_argument("--require-win", action="store_true",
-                    help="exit 2 unless some metric wins every adjacent pair")
-    ap.add_argument("--callgrind-only", action="store_true",
-                    help="only parse callgrind-*.txt Ir totals, skip run records")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--require-win", action="store_true",
+                      help="exit 2 unless some metric wins every adjacent pair")
+    mode.add_argument("--callgrind-only", action="store_true",
+                      help="only parse callgrind-*.txt Ir totals, skip run records (incompatible with --require-win)")
     args = ap.parse_args(argv)
 
     results = args.results
