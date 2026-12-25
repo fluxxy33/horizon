@@ -1,7 +1,8 @@
 //! The arithmetic `context_int_provider` and `context_float_provider` types
 //! for both loot evaluators: each folds the values its fields draw, in field
-//! order. Where vanilla throws (an overflow, a division by zero), the
-//! provider's `getInt` answers 0.
+//! order. Where vanilla throws (a result that is no `int`, a division by
+//! zero), the provider's `getInt` answers 0. A `mul` multiplies `long`s, which
+//! wrap as in Java; only its result is checked, as `/compute` does.
 use serde_json::Value;
 
 fn kind(v: &Value) -> &str {
@@ -66,6 +67,12 @@ pub fn int(v: &Value, mut draw: impl FnMut(&Value) -> i32) -> Option<i32> {
     Some(result.unwrap_or(0))
 }
 
+/// `from_float`: truncated toward zero, or 0 where the value is no `int`.
+pub fn from_float(value: f32) -> i32 {
+    // The cast saturates past `i64`, which `try_from` then refuses; NaN is 0.
+    i32::try_from(value as i64).unwrap_or(0)
+}
+
 /// `v` as an arithmetic float provider, or None when it is another type.
 pub fn float(v: &Value, mut draw: impl FnMut(&Value) -> f32) -> Option<f32> {
     let result = match kind(v) {
@@ -81,7 +88,15 @@ pub fn float(v: &Value, mut draw: impl FnMut(&Value) -> f32) -> Option<f32> {
         "max" => inputs(v).iter().map(draw).fold(-f32::MAX, f32::max),
         "sub" => draw(&v["left"]) - draw(&v["right"]),
         "div" => draw(&v["left"]) / draw(&v["right"]),
-        "mod" => draw(&v["left"]) % draw(&v["right"]),
+        "mod" => {
+            // The right side is drawn first; the left is not drawn for a 0.
+            let right = draw(&v["right"]);
+            if right == 0.0 {
+                f32::NAN
+            } else {
+                draw(&v["left"]) % right
+            }
+        }
         "pow" => {
             let (base, exponent) = (draw(&v["base"]), draw(&v["exponent"]));
             if base == 0.0 && exponent == 0.0 {
@@ -93,7 +108,8 @@ pub fn float(v: &Value, mut draw: impl FnMut(&Value) -> f32) -> Option<f32> {
         "abs" => draw(&v["input"]).abs(),
         "negate" => -draw(&v["input"]),
         "floor" => draw(&v["input"]).floor(),
-        "ceil" => draw(&v["input"]).ceil(),
+        // Mth.ceil returns an int.
+        "ceil" => draw(&v["input"]).ceil() as i32 as f32,
         "round" => horizon_core::jmath::round_f32(draw(&v["input"])) as f32,
         "truncate" => draw(&v["input"]).trunc(),
         "sqrt" => draw(&v["input"]).sqrt(),
@@ -157,6 +173,23 @@ mod tests {
             (json!({"type":"minecraft:div","left":1.0,"right":0.0}), 0.0),
         ] {
             assert_eq!(float(&provider), expected, "{provider}");
+        }
+    }
+
+    /// `Mth.ceil` is an `int`, and a float past an `int` is refused, not cut.
+    #[test]
+    fn floats_past_an_int_convert_as_compute_does() {
+        let ceil = json!({"type":"minecraft:ceil","input":1e30});
+        assert_eq!(float(&ceil), 2147483648.0);
+        for (value, expected) in [
+            (4.5, 4),
+            (-4.5, -4),
+            (-2147483648.0, i32::MIN),
+            (2147483648.0, 0),
+            (f32::INFINITY, 0),
+            (f32::NAN, 0),
+        ] {
+            assert_eq!(super::from_float(value), expected, "{value}");
         }
     }
 }

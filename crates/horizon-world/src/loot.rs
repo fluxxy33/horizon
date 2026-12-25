@@ -2765,7 +2765,7 @@ impl<R: RandomSource> Context<'_, R> {
                     let p = self.float(&v["p"]);
                     (0..n).filter(|_| self.random.next_float() < p).count() as i32
                 }
-                "minecraft:from_float" => self.float(&v["input"]) as i32,
+                "minecraft:from_float" => number_math::from_float(self.float(&v["input"])),
                 _ => number_math::int(v, |x| self.int(x)).unwrap_or(0),
             },
             _ => 0,

@@ -439,11 +439,11 @@ impl<'a> Validation<'a> {
             "storage" => &["fallback"],
             "uniform" => &["min", "max"],
             "binomial" => &["n", "p"],
-            "add" | "sub" | "mul" | "div" | "mod" | "floor_div" | "floor_mod" => &["left", "right"],
+            "sub" | "div" | "mod" | "floor_div" | "floor_mod" => &["left", "right"],
             "pow" => &["base", "exponent"],
-            "avg" | "min" | "max" => &["inputs"],
-            "abs" | "negate" | "ceil" | "floor" | "round" | "sin" | "cos" | "sqrt" | "from_int"
-            | "from_float" => &["input"],
+            "add" | "mul" | "avg" | "min" | "max" | "length" => &["inputs"],
+            "abs" | "negate" | "ceil" | "floor" | "round" | "truncate" | "sin" | "cos" | "sqrt"
+            | "from_int" | "from_float" => &["input"],
             "conditional" => {
                 let condition = self.condition(&value["condition"])?;
                 if condition != Some(false) {

@@ -2677,7 +2677,7 @@ impl<R: RandomSource> LootContext<'_, R> {
             };
         }
         if v["type"].as_str() == Some("minecraft:from_float") {
-            return Self::number(&v["input"], random) as i32;
+            return horizon_world::loot::number_math::from_float(Self::number(&v["input"], random));
         }
         if let Some(n) = horizon_world::loot::number_math::int(v, |x| Self::int_number(x, random)) {
             return n;
@@ -2734,7 +2734,11 @@ impl<R: RandomSource> LootContext<'_, R> {
                 .into_iter()
                 .flatten()
                 .all(|t| self.condition(t, random)),
-            "minecraft:random_chance" => random.next_float() < Self::number(&c["chance"], random),
+            "minecraft:random_chance" => {
+                // The chance is drawn before the roll it is compared with.
+                let chance = Self::number(&c["chance"], random);
+                random.next_float() < chance
+            }
             "minecraft:table_bonus" => {
                 // BonusLevelTableCondition: chances[min(level, len - 1)].
                 let level =
