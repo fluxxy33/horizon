@@ -25,7 +25,7 @@ use horizon_protocol::packets::play::Clientbound as C;
 use mod_api::ProgressType;
 use serde_json::Value;
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     sync::Arc,
     time::Instant,
 };
@@ -355,6 +355,13 @@ impl adv::World for View<'_, '_> {
         let (rain, thunder) = self.0.weather_levels(1.0);
         (f64::from(rain) > 0.2, f64::from(thunder) > 0.9)
     }
+    fn clock_time(&self, clock: &str) -> Option<i64> {
+        Some(self.0.command_clock_time(clock))
+    }
+    fn int_providers(&self) -> Option<&HashMap<String, Value>> {
+        let game = self.0;
+        world_providers!(game).registry("minecraft:context_int_provider")
+    }
     fn biome(&self, p: [i32; 3]) -> String {
         self.0
             .world
@@ -503,6 +510,13 @@ impl adv::World for CachedView<'_, '_> {
     }
     fn weather(&self) -> (bool, bool) {
         View(self.game).weather()
+    }
+    fn clock_time(&self, clock: &str) -> Option<i64> {
+        View(self.game).clock_time(clock)
+    }
+    fn int_providers(&self) -> Option<&HashMap<String, Value>> {
+        let game = self.game;
+        world_providers!(game).registry("minecraft:context_int_provider")
     }
     fn biome(&self, p: [i32; 3]) -> String {
         self.biome_str(p).to_owned()
@@ -2008,7 +2022,12 @@ impl Game<'_> {
             .recipe_book
             .add_recipes(&world_stations!(self).recipe_index, &rewards);
         for table in &a.rewards.loot {
-            let items = self.roll_advancement_loot(table);
+            let mut items = self.roll_advancement_loot(table);
+            let origin = self
+                .player
+                .as_ref()
+                .map(|p| [p.position.x, p.position.y, p.position.z]);
+            self.search_drop_maps(&mut items, origin, false);
             for s in items {
                 // Inventory.add returns false when anything is left, and
                 // AdvancementRewards then drops that remainder with no

@@ -2033,7 +2033,7 @@ impl Game<'_> {
     // ---- drawing ----
 
     /// The book button, ghost recipe and open book, returning its deferred tooltip.
-    pub(super) fn draw_recipe_book(&mut self, batch: &mut HudBatch) -> Option<Vec<(Text, u32)>> {
+    pub(super) fn draw_recipe_book(&mut self, batch: &mut HudBatch) -> Option<BookTooltip> {
         if self.native_screen_shown() {
             return self.draw_mod_book(batch);
         }
@@ -2267,7 +2267,7 @@ impl Game<'_> {
         &mut self,
         batch: &mut HudBatch,
         book_type: BookType,
-    ) -> Option<Vec<(Text, u32)>> {
+    ) -> Option<BookTooltip> {
         let (xo, yo) = self.book_origin(batch);
         let cursor = self.cursor.pixel();
         let atlas = &self.gui.atlas;
@@ -2393,12 +2393,8 @@ impl Game<'_> {
     }
     /// Paints recipe book calls; returns the first tooltip set (vanilla keeps
     /// the first one a frame asks for).
-    fn paint_book(
-        &mut self,
-        batch: &mut HudBatch,
-        calls: &[Drawn],
-    ) -> Option<Vec<(horizon_client::text::Text, u32)>> {
-        let mut tooltip: Option<Vec<(horizon_client::text::Text, u32)>> = None;
+    fn paint_book(&mut self, batch: &mut HudBatch, calls: &[Drawn]) -> Option<BookTooltip> {
+        let mut tooltip: Option<BookTooltip> = None;
         for d in calls {
             let start = batch.vertices.len();
             let atlas = &self.gui.atlas;
@@ -2490,7 +2486,7 @@ impl Game<'_> {
                 },
                 Call::Tooltip(lines) => {
                     if tooltip.is_none() {
-                        tooltip = Some(
+                        tooltip = Some((
                             lines
                                 .iter()
                                 .map(|l| {
@@ -2502,7 +2498,8 @@ impl Game<'_> {
                                     )
                                 })
                                 .collect(),
-                        );
+                            None,
+                        ));
                     }
                 }
                 Call::ItemTooltip { stack, more } => {
@@ -2517,7 +2514,7 @@ impl Game<'_> {
                                 u32::MAX,
                             ));
                         }
-                        tooltip = Some(lines);
+                        tooltip = Some((lines, Some(stack.clone())));
                     }
                 }
                 Call::Stratum => {}
@@ -2533,6 +2530,10 @@ impl Game<'_> {
         tooltip
     }
 }
+
+/// The book's deferred tooltip: its lines, and the stack a recipe button shows them for
+/// (`Tooltip.createForItem`).
+pub(super) type BookTooltip = (Vec<(Text, u32)>, Option<ItemStack>);
 
 /// An ARGB colour as a HUD vertex colour.
 fn argb(c: i32) -> u32 {

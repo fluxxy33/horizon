@@ -15,6 +15,23 @@ impl Game<'_> {
         let gone = |p: Vec3| keys.contains(&stored(chunk_of(p)));
         let mut removed: Vec<u32> = Vec::new();
         let riding = self.riding;
+        // A mob on a mod's entity is saved with the root of what it rides, wherever the mob itself is: it leaves
+        // with that root's chunk. Of the vehicles a player rides, only a boat or cart stays.
+        let on_general: HashMap<u32, bool> = if self.resident_entities.general.rows.is_empty() {
+            HashMap::new()
+        } else {
+            (self.mob_objects())
+                .filter(|m| m.extra.mount.is_some_and(|v| self.general_row(v).is_some()))
+                .filter_map(|m| {
+                    let root = root_vehicle(m.id, |id| self.save_vehicle_of(id));
+                    let [x, y, z] = self.target_position(self.level_entity(root as i32)?)?;
+                    let stays = Some(root) == riding
+                        && (self.boat_object(root).is_some() || self.cart_object(root).is_some());
+                    let leaves = gone(Vec3::new(x, y, z)) && !stays;
+                    (root != m.id).then_some((m.id, leaves))
+                })
+                .collect()
+        };
         self.boats.retain(|b| {
             let keep = !gone(b.position) || Some(b.id) == riding;
             if !keep {
@@ -114,6 +131,9 @@ impl Game<'_> {
             .mob_object_slots()
             .filter(|&object| {
                 let root = self.mob_at(self.mob_root(object));
+                if let Some(&leaves) = on_general.get(&root.id) {
+                    return leaves;
+                }
                 match root.extra.mount {
                     Some(v) if removed.contains(&v) => true,
                     Some(v) if self.boats.iter().any(|b| b.id == v) => false,

@@ -200,7 +200,8 @@ several under `transformers`:
 provider with its predicates, `disallowed_faces`, `sound`, `particle`, `loot`, `drop_strategy`,
 `item_damage_per_use` and the rest.
 
-- The transformer's own list comes first; the block's entry counts where nothing there matched.
+- The transformer's own list comes first, then `neoforge:block_transform_appenders`, then the
+  block's entry where nothing earlier matched.
 - An entry applies only to the block it is attached to, even where its provider would match others.
   A tag as the key is refused.
 - Files merge by transformer: a later pack's hoe entry leaves an earlier pack's axe entry alone. A
@@ -208,8 +209,34 @@ provider with its predicates, `disallowed_faces`, `sound`, `particle`, `loot`, `
 - An entry that can't be read is left out with an error in the log; the others still load.
 - Horizon clients get the map, so they predict the use.
 
-`generate_block_transform` and `block_transform_appenders` are not read
-yet ([arismoko/horizon#3359](https://github.com/arismoko/horizon/issues/3359)).
+`neoforge:block_transform_appenders` adds transforms to a `minecraft:block_transformer` entry
+itself. The file is `data/neoforge/data_maps/block_transformer/block_transform_appenders.json`
+(contributed files use `data_maps/neoforge:block_transformer/block_transform_appenders`). The
+value is a bare list of the same `BlockTransformData` entries a transformer file holds, with no
+`entries` object around it:
+
+```json
+{ "values": { "minecraft:axe": [
+  { "block_state_provider": { "type": "minecraft:rule_based", "rules": [
+      { "if_true": { "type": "minecraft:matching_blocks", "blocks": "#mymod:axe_transformable" },
+        "then": { "id": "mymod:transformed_block" } } ] },
+    "sound": "minecraft:item.axe.strip", "item_damage_per_use": 1 } ] } }
+```
+
+- Files merge by appending lists: a later pack's entries follow an earlier pack's for the same
+  transformer. A per-entry `replace` takes that transformer over; a `remove` drops the whole
+  value. Pack order is the append order, and the first entry whose face and provider match wins.
+- The transformer's own list still comes first; appenders run next; transformables last. The
+  axe's derived scrape and wax-off steps keep their current precedence.
+- An empty list is valid and appends nothing. A value that is not a list, or an entry that
+  cannot bind or cannot be sent to clients, is left out with an error; sibling entries and
+  other transformers still load, and a later pack's non-list value leaves an earlier pack's
+  list for that transformer in place. A file with only `remove` (no `values`) still applies.
+- A tag key expands to that tag's transformer ids. A key the registry does not hold never fires.
+- Horizon clients get the map, so they predict the use. A reload replaces the bound store.
+
+`generate_block_transform` is not read yet
+([arismoko/horizon#3359](https://github.com/arismoko/horizon/issues/3359)).
 
 `host.biome_key("minecraft:plains")` resolves a `BiomeKey` in the installed
 server world registry. Its `id(host)` returns `Ok(canonical_id)`, and

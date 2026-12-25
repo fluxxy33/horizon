@@ -285,10 +285,10 @@ impl Game<'_> {
     /// player has infinite materials.
     pub(super) fn remote_use_block_body(&mut self, hand: Hand) -> bool {
         let before = self.with_hand(hand, |g| g.held().map(|s| s.count));
-        let swings = self.swings_started;
+        let swings = self.swings_asked;
         let done = self.remote_use_item_on(hand);
         if done
-            && self.swings_started != swings
+            && self.swings_asked != swings
             && let Some(after) = self.with_hand(hand, |g| g.held().map(|s| s.count))
             && (Some(after) != before || self.creative)
         {

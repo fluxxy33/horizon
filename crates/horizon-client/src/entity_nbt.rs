@@ -184,6 +184,33 @@ fn hidden_effect_from_nbt(effect: &'static str, tag: &Tag) -> crate::effects::Ef
 pub fn kind(tag: &Tag) -> Option<String> {
     horizon_client_core::identifier::normalize_id(&text(tag.get("id"))?)
 }
+/// Where a mod's entity keeps the mobs that ride it. It stands beside `Passengers`, which holds its other riders.
+pub const MOB_PASSENGERS: &str = horizon_world::datafix::MOB_PASSENGERS;
+/// The keys of `tag`, a saved entity, under which the entities that ride it are saved. Whoever looks for an entity in
+/// a record, or takes one out of it, goes through all of them. Only a mod's entity has [`MOB_PASSENGERS`]: on any other
+/// the key is data no load reads.
+pub fn rider_keys(tag: &Tag) -> &'static [&'static str] {
+    const KEYS: [&str; 2] = ["Passengers", MOB_PASSENGERS];
+    let mobs = matches!(tag.get(MOB_PASSENGERS), Some(Tag::List(_)))
+        && kind(tag).is_some_and(|kind| !kind.starts_with("minecraft:"));
+    &KEYS[..1 + usize::from(mobs)]
+}
+/// The entities that ride `tag`, a saved entity, itself: those of all its [`rider_keys`].
+pub fn riders(tag: &Tag) -> impl Iterator<Item = &Tag> {
+    let lists = rider_keys(tag).iter().filter_map(|key| tag.get(key));
+    lists.flat_map(|list| match list {
+        Tag::List(riders) => riders.as_slice(),
+        _ => &[],
+    })
+}
+/// Runs `run` for each of [`riders`].
+pub fn for_each_rider(tag: &mut Tag, mut run: impl FnMut(&mut Tag)) {
+    for key in rider_keys(tag) {
+        if let Some(Tag::List(riders)) = tag.get_mut(key) {
+            riders.iter_mut().for_each(&mut run);
+        }
+    }
+}
 /// The clamp `Entity.load` applies to every saved position: ±3.0000512E7 on x
 /// and z, ±2.0E7 on y.
 pub fn clamp_loaded_position(p: [f64; 3]) -> [f64; 3] {

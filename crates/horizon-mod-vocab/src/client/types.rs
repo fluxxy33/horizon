@@ -1296,19 +1296,22 @@ pub enum PanelEvent {
         /// The item the pointer was on.
         stack: Stack,
     },
-    /// A click on a slot or extra well of a recipe the panel shows: the
-    /// recipe's index in `panel_recipes`' list, the slot's index in it
-    /// (kept `slots`, then kept `results`, then kept `extra_inputs`, then
-    /// kept `extra_outputs`), and the stack it showed then (`Some` for item
+    /// A click on a slot, extra well, or fluid well of a recipe the panel
+    /// shows: the recipe's index in `panel_recipes`' list, the slot's index
+    /// in it (kept `slots`, then kept `results`, then kept `extra_inputs`,
+    /// then kept `extra_outputs`, then kept `fluid_inputs`, then kept
+    /// `fluid_outputs`), and the stack it showed then (`Some` for item
     /// slots, results, and resolved `WellIcon::Item` extra wells; `None`
-    /// for non-item extra wells).
+    /// for non-item extra wells and fluid wells).
     SlotClicked {
         /// The recipe's index in the panel's list.
         recipe: u32,
         /// The slot's index in the recipe; kept `slots`, then kept `results`,
-        /// then kept `extra_inputs`, then kept `extra_outputs`.
+        /// then kept `extra_inputs`, then kept `extra_outputs`, then kept
+        /// `fluid_inputs`, then kept `fluid_outputs`.
         slot: u32,
-        /// The stack the slot showed then, or `None` for non-item extra wells.
+        /// The stack the slot showed then, or `None` for non-item extra wells
+        /// and fluid wells.
         stack: Option<Stack>,
         /// Whether it was a right click.
         right: bool,
@@ -1322,6 +1325,23 @@ pub enum PanelEvent {
     Back,
     /// The player picked the tab at this index.
     Tab(u32),
+    /// A physical key (`key.keyboard.r`) went down
+    /// while the pointer was on a fluid well of a recipe the panel shows:
+    /// a plain fluid input or output, or an extra well with `WellIcon::Fluid`.
+    #[wire(since = 6)]
+    KeyOverFluid {
+        /// The key's name, such as `key.keyboard.r`.
+        key: String,
+        /// The recipe's index in the panel's list.
+        recipe: u32,
+        /// The slot's index in the recipe; kept `slots`, then kept `results`,
+        /// then kept `extra_inputs`, then kept `extra_outputs`, then kept
+        /// `fluid_inputs`, then kept `fluid_outputs`. Extra wells keep their
+        /// existing indices.
+        slot: u32,
+        /// The fluid the well showed then.
+        fluid: FluidStack,
+    },
 }
 
 pub use super::recipe_view::{RecipeLayout, RecipeResult, RecipeView, RecipeWell, WellIcon};
@@ -1730,5 +1750,58 @@ impl ClientEntityFlags {
     /// The flags from their two values.
     pub fn new(invisible: bool, glowing: bool) -> Self {
         Self { invisible, glowing }
+    }
+}
+
+#[cfg(test)]
+mod panel_event_wire_tests {
+    use super::PanelEvent;
+    use crate::wire::{Put, Reader, Wire, WireError, Writer, REVISION};
+    use crate::{FluidKey, FluidStack};
+
+    fn bytes<T: Put + ?Sized>(value: &T, revision: u32) -> Result<Vec<u8>, WireError> {
+        let mut out = Writer::for_revision(revision);
+        out.put(value);
+        match out.error() {
+            Some(error) => Err(error),
+            None => Ok(out.into_bytes()),
+        }
+    }
+
+    fn read<T: Wire>(bytes: &[u8], revision: u32) -> Result<T, WireError> {
+        let mut input = Reader::for_revision(bytes, revision);
+        let value = input.take()?;
+        assert!(input.rest().is_empty());
+        Ok(value)
+    }
+
+    fn sample_fluid() -> FluidStack {
+        let _ = crate::__private::resolve_fluids(&["minecraft:water"], &["minecraft:water"]);
+        FluidStack::new(FluidKey::from_slot(0).expect("fluid slot 0"), 250)
+    }
+
+    #[test]
+    fn key_over_fluid_round_trips_at_revision_6_and_is_refused_earlier() {
+        let event = PanelEvent::KeyOverFluid {
+            key: "key.keyboard.r".into(),
+            recipe: 2,
+            slot: 7,
+            fluid: sample_fluid(),
+        };
+        let now = bytes(&event, REVISION).expect("revision 6 writes KeyOverFluid");
+        assert_eq!(read::<PanelEvent>(&now, REVISION).unwrap(), event);
+
+        assert_eq!(
+            bytes(&event, 5),
+            Err(WireError::Newer("PanelEvent::KeyOverFluid"))
+        );
+        // Tag 8 is the ninth case: at revision 5 the enum had eight cases, so
+        // the new tag is refused rather than read as another event.
+        let mut old = 8u32.to_le_bytes().to_vec();
+        old.extend_from_slice(&now[4..]);
+        assert!(
+            matches!(read::<PanelEvent>(&old, 5), Err(WireError::Tag(_))),
+            "older readers must not misread KeyOverFluid"
+        );
     }
 }

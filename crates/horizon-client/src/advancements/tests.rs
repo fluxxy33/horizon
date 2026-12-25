@@ -304,6 +304,9 @@ impl World for Flat {
     fn weather(&self) -> (bool, bool) {
         (false, false)
     }
+    fn clock_time(&self, clock: &str) -> Option<i64> {
+        (clock == "minecraft:overworld").then_some(38000)
+    }
     fn biome(&self, _: [i32; 3]) -> String {
         "minecraft:plains".into()
     }
@@ -325,8 +328,9 @@ impl World for Flat {
     fn smokey(&self, _: [i32; 3]) -> bool {
         false
     }
-    fn in_tag(&self, _: &str, tag: &str, id: &str) -> bool {
+    fn in_tag(&self, registry: &str, tag: &str, id: &str) -> bool {
         (tag == "minecraft:stone_tool_materials" && id == "minecraft:cobblestone")
+            || (registry == "jukebox_song" && tag == "example:music" && id == "minecraft:cat")
             || (tag == "minecraft:sulfur_cube_archetype/explosive" && id == "minecraft:tnt")
             || (tag == "minecraft:is_projectile"
                 && matches!(id, "minecraft:fireball" | "minecraft:arrow"))
@@ -433,6 +437,29 @@ fn weather_conditions_leave_absent_fields_unconstrained_and_compose() {
         &Flat
     ));
 }
+/// `TimeCheck.test` through the predicate view: `Flat`'s Overworld clock is at
+/// 38000, the second day's 14000.
+#[test]
+fn time_conditions_ask_the_worlds_clock() {
+    let ctx = Entities {
+        this: None,
+        origin: [0.0; 3],
+        tool: None,
+        block_pos: None,
+    };
+    let check = |clock: &str, value: serde_json::Value| {
+        let c = serde_json::json!({"type": "minecraft:time_check", "clock": clock,
+            "period": 24000, "value": value});
+        conditions(&c, &ctx, &Flat)
+    };
+    let night = serde_json::json!({"min": 13000, "max": 23000});
+    assert!(check("minecraft:overworld", night.clone()));
+    assert!(!check(
+        "minecraft:overworld",
+        serde_json::json!({"max": 12999})
+    ));
+    assert!(!check("test:unknown", night));
+}
 /// A `recipe_crafted` criterion names `minecraft:x`; the craft hands
 /// the recipe book and the trigger the same whole id (`award_crafted`
 /// qualifies). The bare name the crafting copy uses never matched —
@@ -532,6 +559,81 @@ fn item_predicate_reads_bare_component_keys() {
     // The potion is a registry id too.
     let bare = serde_json::json!({"components": {"minecraft:potion_contents": "swiftness"}});
     assert!(item(&bare, &potion, &Flat));
+}
+/// `JukeboxPlayablePredicate`: "Sound of Music"
+/// (`adventure/play_jukebox_in_meadows`) tests its tool with only
+/// `{"predicates": {"minecraft:jukebox_playable": {}}}`, so a stack without the
+/// component must fail. The predicate used to be skipped, which let any item
+/// used on a meadow jukebox count.
+#[test]
+fn jukebox_playable_predicate_needs_the_component_and_its_song() {
+    let tag = |v: serde_json::Value| Some(crate::scoreboard::json_to_tag(&v));
+    let any = serde_json::json!({"predicates": {"minecraft:jukebox_playable": {}}});
+    let song =
+        |v: serde_json::Value| serde_json::json!({"predicates": {"jukebox_playable": {"song": v}}});
+    let cat = song("cat".into());
+    let thirteen = song("minecraft:13".into());
+    let either = song(serde_json::json!(["minecraft:13", "minecraft:cat"]));
+
+    let disc = ItemView {
+        id: "minecraft:music_disc_cat".into(),
+        count: 1,
+        prototype: tag(serde_json::json!({"minecraft:jukebox_playable": "minecraft:cat"})),
+        ..Default::default()
+    };
+    assert!(
+        item(&any, &disc, &Flat),
+        "a disc has the component by default"
+    );
+    assert!(item(&cat, &disc, &Flat));
+    assert!(item(&either, &disc, &Flat));
+    assert!(!item(&thirteen, &disc, &Flat), "cat is not 13");
+    let tagged = song("#example:music".into());
+    assert!(item(&tagged, &disc, &Flat), "cat is in the tag");
+
+    let stick = ItemView {
+        id: "minecraft:stick".into(),
+        count: 1,
+        prototype: tag(serde_json::json!({"minecraft:max_stack_size": 64})),
+        ..Default::default()
+    };
+    assert!(
+        !item(&any, &stick, &Flat),
+        "a stick has no jukebox_playable"
+    );
+
+    let removed = ItemView {
+        components: tag(serde_json::json!({"!minecraft:jukebox_playable": {}})),
+        ..disc.clone()
+    };
+    assert!(
+        !item(&any, &removed, &Flat),
+        "the patch takes the default away"
+    );
+
+    let changed = ItemView {
+        components: tag(serde_json::json!({"minecraft:jukebox_playable": "minecraft:13"})),
+        ..disc
+    };
+    assert!(
+        item(&thirteen, &changed, &Flat),
+        "the stack's own song wins"
+    );
+    assert!(!item(&cat, &changed, &Flat));
+    assert!(!item(&tagged, &changed, &Flat), "13 is not in the tag");
+
+    // An inline song has the component but no registry key.
+    let inline = ItemView {
+        components: tag(serde_json::json!({"minecraft:jukebox_playable": {
+            "sound_event": "minecraft:music_disc.cat",
+            "description": "Mine",
+            "length_in_seconds": 5.0,
+            "comparator_output": 1
+        }})),
+        ..stick
+    };
+    assert!(item(&any, &inline, &Flat));
+    assert!(!item(&cat, &inline, &Flat));
 }
 /// `PassengerPredicate.matches`: ride_a_boat_with_a_goat's vehicle holds a goat.
 #[test]

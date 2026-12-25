@@ -59,7 +59,12 @@ pub(in crate::game) fn with_types_and(
 }
 
 /// One record's save tag, the format `to_tag` writes.
-fn record_tag(type_key: &str, uuid: [i32; 4], payload: &[u8], riders: Vec<Tag>) -> Tag {
+pub(in crate::game) fn record_tag(
+    type_key: &str,
+    uuid: [i32; 4],
+    payload: &[u8],
+    riders: Vec<Tag>,
+) -> Tag {
     let mut tag = GeneralEntityRecord {
         position: [0.5, 64.0, 0.5],
         velocity: [0.0; 3],

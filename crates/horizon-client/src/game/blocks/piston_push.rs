@@ -3397,7 +3397,7 @@ mod lid_push_tests {
                     },
                     passengers: Vec::new(),
                 };
-                game.load_general_tree(record.to_tag(), None).unwrap();
+                game.load_general_tree(record.to_tag(), &mut None).unwrap();
                 let before = game.resident_entities.general.rows[0].position;
 
                 // Moving piston: ignored because push reaction is IgnoreEntity.

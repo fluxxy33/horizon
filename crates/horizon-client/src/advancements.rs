@@ -772,6 +772,10 @@ pub trait World {
     fn dimension(&self) -> &str;
     /// Effective rain/thunder booleans, including the level's dimension rules.
     fn weather(&self) -> (bool, bool);
+    /// `ClockManager.getTotalTicks` of a clock; `None` in a context without clocks.
+    fn clock_time(&self, _clock: &str) -> Option<i64> {
+        None
+    }
     fn biome(&self, pos: [i32; 3]) -> String;
     /// Evaluate `f` with the biome id at `pos` without forcing a `String` allocation.
     fn check_biome(&self, pos: [i32; 3], f: &mut dyn FnMut(&str) -> bool) -> bool {
@@ -795,6 +799,10 @@ pub trait World {
     fn in_tag(&self, registry: &str, tag: &str, id: &str) -> bool;
     /// The block entity's `saveWithFullMetadata` at `pos`, `None` without one.
     fn block_entity_nbt(&self, _pos: [i32; 3]) -> Option<horizon_core::nbt::Tag> {
+        None
+    }
+    /// `Registries.CONTEXT_INT_PROVIDER`; `None` in a context without one.
+    fn int_providers(&self) -> Option<&std::collections::HashMap<String, Value>> {
         None
     }
     /// Read-only contents of a loaded named predicate, when this context
@@ -1224,6 +1232,11 @@ pub fn item(v: &Value, it: &ItemView, w: &dyn World) -> bool {
             return false;
         }
     }
+    if let Some(p) = keyed(preds, "minecraft:jukebox_playable")
+        && !jukebox_playable(p, it, w)
+    {
+        return false;
+    }
     // `CustomDataPredicate.matches`: typed subset matching of a projected
     // stack snapshot. Unprojected consumers keep their unsupported behavior.
     // `TagParser.LENIENT_CODEC` reads the pattern as SNBT text or a structured tag.
@@ -1243,6 +1256,26 @@ pub fn item(v: &Value, it: &ItemView, w: &dyn World) -> bool {
         }
     }
     true
+}
+/// `JukeboxPlayablePredicate.matches`: the stack has the component (its own, or
+/// the item's default unless removed), and its song is one of `song`'s when that
+/// is given. An inline song has no registry key, so no `song` set holds it.
+fn jukebox_playable(v: &Value, it: &ItemView, w: &dyn World) -> bool {
+    use horizon_core::nbt::Tag;
+    let id = "minecraft:jukebox_playable";
+    let patch = it.components.as_ref();
+    let component = match patch.and_then(|c| c.get(id)) {
+        Some(own) => Some(own),
+        None if patch.is_some_and(|c| c.get(&format!("!{id}")).is_some()) => None,
+        None => it.prototype.as_ref().and_then(|c| c.get(id)),
+    };
+    let Some(component) = component else {
+        return false;
+    };
+    let songs = &v["song"];
+    songs.is_null()
+        || matches!(component, Tag::String(song)
+            if id_matches(songs, "jukebox_song", &full(&song.to_string_lossy()), w))
 }
 /// `LockCode.canUnlock`: a spectator opens any container; otherwise the
 /// player's main hand must match the lock's `ItemPredicate`. An empty hand
@@ -2220,6 +2253,7 @@ pub fn literal_random_chance(v: &Value, draw: &mut dyn FnMut() -> f32) -> Option
 }
 
 fn condition_leaf(v: &Value, ctx: &Entities, w: &dyn World) -> bool {
+    use horizon_world::loot::level_checks;
     match v {
         Value::Object(o) if o.contains_key("condition") || o.contains_key("type") => {
             let ty = o
@@ -2285,11 +2319,19 @@ fn condition_leaf(v: &Value, ctx: &Entities, w: &dyn World) -> bool {
                 }),
                 "minecraft:match_tool" => ctx.tool.is_some_and(|t| item(&v["predicate"], t, w)),
                 "minecraft:weather_check" => {
-                    // WeatherCheck.test: absent fields impose no constraint.
                     let (rain, thunder) = w.weather();
-                    v["raining"].as_bool().is_none_or(|r| r == rain)
-                        && v["thundering"].as_bool().is_none_or(|t| t == thunder)
+                    level_checks::weather_check(v, rain, thunder)
                 }
+                // Constant bounds, given inline or by name.
+                "minecraft:time_check" => level_checks::checked_clock(v)
+                    .and_then(|clock| w.clock_time(&clock))
+                    .is_some_and(|total| {
+                        let none = Default::default();
+                        let named = w.int_providers().unwrap_or(&none);
+                        level_checks::time_check(v, total, &mut |bound| {
+                            level_checks::constant_int(bound, named)
+                        })
+                    }),
                 _ => false,
             }
         }

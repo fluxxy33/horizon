@@ -765,8 +765,12 @@ impl Game<'_> {
         };
         let browser_tip = self.draw_mod_browser(batch);
         self.draw_screen_phase(batch, horizon_client::screen_draw::RenderPhase::Foreground);
-        if let Some(lines) = book_tip {
-            self.draw_tooltip_lines(batch, &lines, cursor.0, cursor.1);
+        match book_tip {
+            Some((lines, Some(stack))) if !lines.is_empty() => {
+                self.draw_item_tooltip(batch, &stack, lines, cursor, true);
+            }
+            Some((lines, _)) => self.draw_tooltip_lines(batch, &lines, cursor.0, cursor.1),
+            None => {}
         }
         self.draw_carried(batch);
         self.draw_slot_tooltip(batch);

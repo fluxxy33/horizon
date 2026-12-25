@@ -230,7 +230,7 @@ mod format {
     /// `HorizonMobPassengers`: mob entities riding this general entity, as their
     /// own save tags. Mobs save as compounds, not general records, so a mixed
     /// rider tree stores them beside Passengers under their root's tag.
-    pub const MOB_PASSENGERS: &str = "HorizonMobPassengers";
+    pub const MOB_PASSENGERS: &str = horizon_client::entity_nbt::MOB_PASSENGERS;
     /// `Fire`: remaining fire ticks, a short.
     pub const FIRE: &str = "Fire";
     /// `Silent`: whether the entity is silent, a byte.
@@ -1240,7 +1240,7 @@ impl Game<'_> {
     pub(in crate::game) fn load_general_tree(
         &mut self,
         tag: Tag,
-        transferred: Option<TransferredEntityState>,
+        transferred: &mut Option<TransferredEntityState>,
     ) -> Result<(), Tag> {
         let record = match record_from_compound(&tag) {
             Ok(record) => record,
@@ -1274,7 +1274,7 @@ impl Game<'_> {
             );
             return Ok(());
         }
-        self.insert_general_record(record, &tag, None, transferred);
+        self.insert_general_record(record, &tag, None, transferred.take());
         Ok(())
     }
 
@@ -1533,7 +1533,7 @@ impl Entity for GeneralRow {
         if general_type_catalog().slot(kind).is_none() {
             return Err(tag);
         }
-        game.load_general_tree(tag, transferred.take())
+        game.load_general_tree(tag, transferred)
     }
 }
 

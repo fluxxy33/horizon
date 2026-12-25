@@ -1268,15 +1268,17 @@ impl Game<'_> {
         }
     }
 
-    fn hit_place(&self, origin: Option<[f64; 3]>) -> horizon_world::loot::LootPlace {
+    pub(in crate::game) fn hit_place(&self, origin: Option<[f64; 3]>) -> horizon_world::loot::LootPlace {
         horizon_world::loot::LootPlace {
             origin,
             level: Some(horizon_world::loot::LootLevel {
                 dimension: self.dim.id().to_owned(),
                 game_time: self.world.game_time,
                 day_time: self.world.day_time,
-                raining: self.world.weather.levels(1.0).0 > 0.2,
+                raining: self.weather_levels(1.0).0 > 0.2,
                 thundering: self.thundering_now(),
+                clocks: self.loot_clocks(),
+                int_providers: world_providers!(self).shared_ints(),
             }),
             ..Default::default()
         }
