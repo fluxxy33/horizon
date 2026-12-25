@@ -191,7 +191,10 @@ def load_artifact(path):
         unsupported_number = False
         rows = []
         try:
-            for line in text.splitlines():
+            # JSONL records are physical lines; Unicode line/paragraph separators
+            # (and NEL) are valid literal characters inside a JSON string.
+            # read_text() already normalizes CRLF to LF.
+            for line in text.split("\n"):
                 if line.strip():
                     rows.append(json.loads(line, parse_float=parse_float))
         except json.JSONDecodeError:

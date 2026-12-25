@@ -2384,7 +2384,7 @@ impl<'a> Plan<'a> {
             "creative-inventory.json" => self.creative_tabs(doc)?,
             "block-behaviours.json" => {
                 states(doc, "states", false, false)?;
-                block_rules::patch_behaviours_states(&self.blocks, doc);
+                block_rules::patch_behaviours_states(&self.blocks, doc)?;
                 if let Some(J::Arr(state_rows)) = doc.at("states") {
                     for b in &self.blocks {
                         let Some(instrument) = b.decl.properties.instrument else {
@@ -3946,7 +3946,12 @@ fn tables(base: &Path, plan: &Plan, overlay: &Overlay<'_>, jobs: &[(&str, u64)])
             let (mut named, _) = nbt::read_named(&fs::read(&path)?, Limits::tables())
                 .map_err(|e| format!("{name}: {e}"))?;
             plan.nbt(&mut named.tag);
-            if name == "cached-collision.nbt" || name == "worldgen/blocks/cached-collision.nbt" {
+            if matches!(
+                name,
+                "cached-collision.nbt"
+                    | "worldgen/blocks/cached-collision.nbt"
+                    | "worldgen/blocks/cached-support.nbt"
+            ) {
                 plan.declared_shapes(&mut named.tag, true)?;
             } else if name == "occlusion.nbt" {
                 plan.declared_shapes(&mut named.tag, false)?;

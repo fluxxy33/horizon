@@ -89,8 +89,10 @@ pub trait LivingBackend {
     fn living_is_climbing(&self, living: LivingRef) -> Option<bool>;
     /// Side: both.
     /// Whether the entity is a baby (`LivingEntity.isBaby`): a mob answers
-    /// from its age, negative until it grows up. A player, an armor stand
-    /// and the dragon are never babies.
+    /// from its type and its age, negative until it grows up. A content type
+    /// with `"baby": true` always is one, and a type with no baby form, such
+    /// as a frog, never is. A player, an armor stand and the dragon are never
+    /// babies.
     #[access(WorldOnly)]
     fn living_baby(&self, living: LivingRef) -> Option<bool>;
     /// Side: both.

@@ -2644,6 +2644,7 @@ trait SeededPipeline: Send + Sync {
         pieces: &[serde_json::Value],
     ) -> Result<(), String>;
     fn forget_structure_starts(&self);
+    fn forget_structure_starts_of(&self, which: &dyn Fn(i32, i32) -> bool);
     fn ring_positions(
         &self,
         worker: &mut WorkerState,
@@ -2960,6 +2961,11 @@ where
     fn forget_structure_starts(&self) {
         if let Some(structures) = &self.structures {
             structures.forget_starts();
+        }
+    }
+    fn forget_structure_starts_of(&self, which: &dyn Fn(i32, i32) -> bool) {
+        if let Some(structures) = &self.structures {
+            structures.forget_starts_of(which);
         }
     }
     #[cfg(test)]
@@ -3792,6 +3798,10 @@ impl OverworldGenerator {
     pub fn forget_structure_starts(&self) {
         self.pipeline.forget_structure_starts();
     }
+    /// [`Self::forget_structure_starts`] for the chunks `which` names.
+    pub fn forget_structure_starts_of(&self, which: &dyn Fn(i32, i32) -> bool) {
+        self.pipeline.forget_structure_starts_of(which);
+    }
     /// The chunks an older version generated, which new chunks blend with
     /// (`Blender.of`); set once, before chunks are generated.
     pub fn set_old_world(&self, world: Arc<dyn super::blending::OldWorld>) {
@@ -4442,6 +4452,27 @@ mod tests {
         )]);
         let none = WorldgenOverrides::default();
         assert!(build_tags(&broken, &none, "biome_tags", &mut dropped, known).is_err());
+    }
+    /// A pack's filter may hide a tag another one names: that one is dropped, and the world loads.
+    #[test]
+    fn a_tag_naming_one_a_pack_hides_is_dropped() {
+        let raw = BTreeMap::from([
+            ("c:stones".to_owned(), r#"{"values":["a"]}"#.to_owned()),
+            (
+                "p:uses".to_owned(),
+                r##"{"values":["#c:stones"]}"##.to_owned(),
+            ),
+            ("p:own".to_owned(), r#"{"values":["a"]}"#.to_owned()),
+        ]);
+        let meta = serde_json::json!({"filter": {"block": [{"namespace": "c"}]}});
+        let filter = crate::pack_filter::PackFilter::from_meta("file/p", &meta).unwrap();
+        let mut ov = WorldgenOverrides::default();
+        ov.hide_mod_terrain(&filter, "block_tags", raw.keys());
+        let mut dropped = Vec::new();
+        let raw = ov.apply("block_tags", raw);
+        let tags = build_tags(&raw, &ov, "block_tags", &mut dropped, |_| true).unwrap();
+        assert_eq!(tags.keys().collect::<Vec<_>>(), ["p:own"]);
+        assert_eq!(dropped.len(), 1, "{dropped:?}");
     }
     #[test]
     fn malformed_pack_block_tag_layers_are_skipped_without_clearing_valid_ones() {

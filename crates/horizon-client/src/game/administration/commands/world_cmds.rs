@@ -321,6 +321,7 @@ impl Game<'_> {
                 | Target::Frame(_)
                 | Target::Painting(_)
                 | Target::Cushion(_)
+                | Target::Stand(_)
         )
         .then(|| self.target_name(target));
         let hurt = self.hurt_target(target, amount, &ty, by, cause, from);
