@@ -3179,7 +3179,7 @@ impl Game<'_> {
     }
     /// Shows these recipes in the panel instead of its items, as many as
     /// fit a page, under `title` and a back button, with a row of `tabs`
-    /// (each an icon; `tab` is the selected one) between them. At most 256
+    /// (each an icon; `tab` is the selected one) between them. At most 4096
     /// recipes and 64 tabs; no recipes shows the items again. The same title
     /// and tab again keep the page the player turned to.
     pub(super) fn native_panel_recipes(

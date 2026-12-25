@@ -80,16 +80,13 @@ impl Game<'_> {
         }
         Ok(())
     }
-    /// `DimensionArgument.getDimension`: a built-in dimension, or
+    /// `DimensionArgument.getDimension`: a level the server has, or
     /// `argument.dimension.invalid`; None when the argument is absent.
     fn clone_dimension(&self, ctx: &Context, name: &str) -> R<Option<Dim>> {
         let Some(Arg::Resource(id)) = ctx.get(name) else {
             return Ok(None);
         };
-        if !matches!(
-            id.as_str(),
-            "minecraft:overworld" | "minecraft:the_nether" | "minecraft:the_end"
-        ) {
+        if !Dim::exists(id) {
             return Err(err("argument.dimension.invalid", &[id]));
         }
         Ok(Some(Dim::from_id(id)))

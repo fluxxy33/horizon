@@ -659,10 +659,26 @@ pub fn level_value(v: &Value, level: i32) -> f32 {
                 let value = level_value(&v["value"], level);
                 let min = v["min"].as_f64().unwrap_or(0.) as f32;
                 let max = v["max"].as_f64().unwrap_or(0.) as f32;
-                value.clamp(min, max)
+                // Math.clamp: a NaN stays NaN. Unlike `f32::clamp`, min > max does not panic.
+                if value < min {
+                    min
+                } else if value > max {
+                    max
+                } else {
+                    value
+                }
             }
             "minecraft:fraction" => {
-                level_value(&v["numerator"], level) / level_value(&v["denominator"], level)
+                let denominator = level_value(&v["denominator"], level);
+                if denominator == 0. {
+                    0.
+                } else {
+                    level_value(&v["numerator"], level) / denominator
+                }
+            }
+            "minecraft:exponent" => {
+                let base = f64::from(level_value(&v["base"], level));
+                horizon_core::jmath::pow(base, f64::from(level_value(&v["power"], level))) as f32
             }
             "minecraft:levels_squared" => {
                 (level * level) as f32 + v["added"].as_f64().unwrap_or(0.) as f32
@@ -825,6 +841,20 @@ pub fn list_operation_capped<T: Clone>(
         // `replace_all`, and a mode the codec refuses
         _ => values,
     }
+}
+
+/// `LimitCount.run`: `count` kept in `limit`, which is one number (both
+/// bounds) or a `min` and a `max`, each a number provider `int` draws.
+/// Shared with the items engine.
+pub fn limited_count(limit: &Value, count: i32, mut int: impl FnMut(&Value) -> i32) -> i32 {
+    if limit.is_number() || limit.get("type").is_some() {
+        return int(limit);
+    }
+    let mut bound = |key: &str| (!limit[key].is_null()).then(|| int(&limit[key]));
+    let min = bound("min").unwrap_or(i32::MIN);
+    // `IntLimit.clamp`: bounds that cross meet at the minimum.
+    let max = bound("max").unwrap_or(i32::MAX).max(min);
+    count.clamp(min, max)
 }
 
 /// `DyeColor.getTextureDiffuseColor` in `DyeColor.VALUES` order (white to
@@ -1304,6 +1334,25 @@ fn nbt_path_edit(node: &mut Tag, segs: &[PathSeg], leaf: &mut dyn FnMut(&mut Tag
             applied
         }
     }
+}
+
+/// Whether the provider `value` is in `range`: one number provider it must
+/// equal, or a `min` and a `max`, each a provider `draw` reads. With neither
+/// bound the value is not drawn. Shared with the items engine.
+pub fn value_in_range<T: PartialOrd>(
+    range: &Value,
+    value: &Value,
+    mut draw: impl FnMut(&Value) -> T,
+) -> bool {
+    if range.is_number() || range.get("type").is_some() {
+        return draw(value) == draw(range);
+    }
+    if range["min"].is_null() && range["max"].is_null() {
+        return true;
+    }
+    let value = draw(value);
+    (range["min"].is_null() || value >= draw(&range["min"]))
+        && (range["max"].is_null() || value <= draw(&range["max"]))
 }
 
 /// `CompoundTag.merge` on tags: a nested compound on both sides merges key
@@ -2752,6 +2801,14 @@ impl<R: RandomSource> Context<'_, R> {
                             direct == want
                         })
                 }
+                // IntValueCheck and FloatValueCheck: the value drawn first,
+                // then the bounds it is tested against.
+                "minecraft:int_value_check" => {
+                    value_in_range(&c["test"], &c["value"], |v| self.int(v))
+                }
+                "minecraft:float_value_check" => {
+                    value_in_range(&c["test"], &c["value"], |v| self.float(v))
+                }
                 "minecraft:random_chance" => {
                     let chance = self.float(&c["chance"]);
                     self.random.next_float() < chance
@@ -2826,15 +2883,7 @@ impl<R: RandomSource> Context<'_, R> {
                 stack.count = base + self.int(&f["count"]);
             }
             "minecraft:limit_count" => {
-                let limit = &f["limit"];
-                let mut count = stack.get_count();
-                if let Some(min) = int_value(&limit["min"]) {
-                    count = count.max(min as i32);
-                }
-                if let Some(max) = int_value(&limit["max"]) {
-                    count = count.min(max as i32);
-                }
-                stack.count = count;
+                stack.count = limited_count(&f["limit"], stack.get_count(), |v| self.int(v));
             }
             "minecraft:set_damage" => {
                 let read = |id| data.component(&stack, id);
@@ -5716,6 +5765,46 @@ mod native_kinds_tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    /// `LimitCount`: one number is both bounds, and a bound may be a provider.
+    #[test]
+    fn limit_count_reads_exact_and_provider_bounds() {
+        for (limit, expected) in [
+            ("3", 3),
+            (r#"{"max":{"type":"minecraft:constant","value":4}}"#, 4),
+        ] {
+            let data = table(
+                "limit_count",
+                &format!(
+                    r#"{{"pools":[{{"rolls":1,"entries":[{{"type":"minecraft:item","name":"minecraft:stick","modifier":[
+                        {{"type":"minecraft:set_count","count":10}},
+                        {{"type":"minecraft:limit_count","limit":{limit}}}]}}]}}]}}"#
+                ),
+            );
+            let mut random = LegacyRandom::new(1);
+            let items = data.roll("minecraft:test", &mut random, 0.0, None, None);
+            assert_eq!(items[0].count, expected, "{limit}");
+        }
+        // Bounds that cross once drawn meet at the minimum: vanilla 26.4.1 gives 13
+        // for each of these seeds.
+        let limit: Value = serde_json::from_str(
+            r#"{"min":{"type":"minecraft:uniform","min":11,"max":14},
+                "max":{"type":"minecraft:uniform","min":2,"max":4}}"#,
+        )
+        .unwrap();
+        for seed in [1, 17, 1234] {
+            let mut random = LegacyRandom::new(seed);
+            let count = limited_count(&limit, 10, |v| match v["type"].as_str() {
+                Some(_) => next_int(
+                    &mut random,
+                    v["min"].as_i64().unwrap() as i32,
+                    v["max"].as_i64().unwrap() as i32,
+                ),
+                None => 0,
+            });
+            assert_eq!(count, 13, "seed {seed}");
+        }
+    }
+
     /// `CopyNameFunction` from the entity and from the block entity; an
     /// unnamed entity clears the name a previous function set.
     #[test]
@@ -6290,6 +6379,40 @@ mod native_kinds_tests {
         let items = data.roll("minecraft:test", &mut random, 0.0, None, None);
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].count, 1);
+    }
+
+    /// `IntValueCheck` and `FloatValueCheck` test a number against a range.
+    #[test]
+    fn value_checks_test_their_range() {
+        for (condition, count) in [
+            (
+                r#"{"type":"minecraft:int_value_check","value":3,"test":{"min":1,"max":3}}"#,
+                1,
+            ),
+            (
+                r#"{"type":"minecraft:int_value_check","value":3,"test":2}"#,
+                0,
+            ),
+            (
+                r#"{"type":"minecraft:float_value_check","value":0.5,"test":{"min":0.25}}"#,
+                1,
+            ),
+            (
+                r#"{"type":"minecraft:float_value_check","value":0.5,"test":{"min":0.75}}"#,
+                0,
+            ),
+        ] {
+            let data = table(
+                "value_checks",
+                &format!(
+                    r#"{{"pools":[{{"rolls":1,"condition":{condition},
+                        "entries":[{{"type":"minecraft:item","name":"minecraft:stone"}}]}}]}}"#
+                ),
+            );
+            let mut random = LegacyRandom::new(1);
+            let items = data.roll("minecraft:test", &mut random, 0.0, None, None);
+            assert_eq!(items.len(), count, "{condition}");
+        }
     }
 
     /// A table without a mod's kind doesn't shift the random; one with a
@@ -7106,6 +7229,32 @@ mod enchanted_level_tests {
         let bonus = table("enchanted-bonus", "null", BONUS);
         assert_eq!(count(&bonus, 0), 0);
         assert_eq!(count(&bonus, 1), 1);
+    }
+
+    /// `LevelBasedValue`: an exponent, a fraction over 0 and a clamp whose
+    /// bounds are the wrong way round (which used to stop the game).
+    #[test]
+    fn level_values_cover_exponents_and_bad_bounds() {
+        let value = |json: &str| level_value(&serde_json::from_str(json).unwrap(), 3);
+        assert_eq!(
+            value(
+                r#"{"type":"minecraft:exponent","base":2.0,
+                "power":{"type":"minecraft:linear","base":1.0,"per_level_above_first":1.0}}"#
+            ),
+            8.0
+        );
+        assert_eq!(
+            value(r#"{"type":"minecraft:fraction","numerator":1.0,"denominator":0.0}"#),
+            0.0
+        );
+        assert_eq!(
+            value(r#"{"type":"minecraft:clamped","value":3.0,"min":5.0,"max":1.0}"#),
+            5.0
+        );
+        let root = r#"{"type":"minecraft:exponent","base":-1.0,"power":0.5}"#;
+        let clamped =
+            format!(r#"{{"type":"minecraft:clamped","value":{root},"min":0.0,"max":1.0}}"#);
+        assert!(value(&clamped).is_nan(), "a NaN is not clamped");
     }
 
     /// A mod may answer any level, and it counts as [`MAX_LOOT_LEVEL`]: the

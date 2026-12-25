@@ -256,8 +256,6 @@ HUD layer registered below `minecraft:crosshair`. The block, water and fire over
 Lower `strength` (0 to 1) to fade a part, or cancel the hook to leave it out. The player's options and the status effect
 stay, and a nether portal still spins the view as strongly as the portal is.
 
-Horizon does not draw the swirl yet, so fading or cancelling `Overlay` has no visible effect until it does.
-
 ## Skipping or changing the totem animation
 
 `item_activation` is asked once before the item activation animation starts: the item that flies up to the screen

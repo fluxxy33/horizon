@@ -6,7 +6,7 @@ use super::*;
 impl Game<'_> {
     /// The hand whose use ended the click, if any.
     pub(super) fn use_item(&mut self) -> Result<Option<Hand>> {
-        self.with_player_actor(|game| game.use_item_as_player())
+        self.with_player_actor(|game| game.with_use_animations(Self::use_item_as_player))
     }
 
     /// `Minecraft.startUseItem`: the main hand, then the off hand.

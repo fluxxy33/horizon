@@ -747,6 +747,49 @@ impl GameLevel<'_> {
             table,
         });
     }
+    /// Where the block `state` at `pos` rolls its loot (`LootParams.Builder` in
+    /// `Block.getDrops`): the block's centre, with the block entity its table may
+    /// copy from, as `Game::block_loot_at` gives a player's break.
+    /// Unlike there, `structures` and `smokey` stay unset, as the level has
+    /// neither to hand: a `location_check` that asks for one is false here.
+    fn block_loot_place(
+        &self,
+        pos: BlockPos,
+        state: BlockStateId,
+    ) -> horizon_world::loot::LootPlace {
+        let key = (pos.x, pos.y, pos.z);
+        let block_entity = match self.world.block_entities.get(&key) {
+            Some(entity) => Some(horizon_client::save::full_block_entity_data(
+                key,
+                entity,
+                &self.facts.get(state).name,
+                self.world.block_entity_source(key),
+                self.world.block_name(key),
+                self.world.block_lock(key),
+            )),
+            None => saved_entity(self.world, [pos.x, pos.y, pos.z]),
+        };
+        let biome = self
+            .world
+            .chunks
+            .get(&(pos.x >> 4, pos.z >> 4))
+            .map(|chunk| {
+                let biome = chunk.biome(pos.x & 15, pos.y, pos.z & 15);
+                self.biomes.get(biome).name.clone()
+            });
+        let at = [pos.x, pos.y, pos.z];
+        let centre = at.map(|v| f64::from(v) + 0.5);
+        // What a mod's block entity adds to the components it collects.
+        let implicit = block_entity
+            .as_ref()
+            .and_then(|_| Game::mod_entity_components_in(self.world, at, || self.api_level));
+        let mut place = self.unpack_place(centre, key, Some(state), biome, block_entity);
+        crate::game::api_values::add_implicit_components(
+            &mut place.block_entity_components,
+            implicit,
+        );
+        place
+    }
     /// `Block.dropResources(state, level, pos, blockEntity)`: the block's loot
     /// (from its random sequence, else the level random), with what its block
     /// entity copies into it, popped at once. While a mod's machine breaks
@@ -788,7 +831,10 @@ impl GameLevel<'_> {
         let entity = self
             .drop_entity
             .filter(|_| self.drop_breaker_at == Some(pos));
-        let drops = self.roll_block_loot(pos, state, entity, roll);
+        let place = self.block_loot_place(pos, state);
+        let drops = horizon_world::loot::with_native_loot_place(place, || {
+            self.roll_block_loot(pos, state, entity, roll)
+        });
         let dropped = self.block_dropped(pos, state, None, tool.as_ref(), drops, None);
         for item in dropped.items {
             if let Some(kept) = self.drop_into.as_mut().filter(|_| machine) {
@@ -848,7 +894,10 @@ impl GameLevel<'_> {
             breaker: entity.is_some(),
             ..Default::default()
         };
-        let mut drops = self.roll_block_loot(pos, state, entity, roll);
+        let place = self.block_loot_place(pos, state);
+        let mut drops = horizon_world::loot::with_native_loot_place(place, || {
+            self.roll_block_loot(pos, state, entity, roll)
+        });
         drops.retain(|stack| &*stack.item != "minecraft:air" && stack.count > 0);
         copied.attach_and_split(self.items, at, drops)
     }
@@ -1588,6 +1637,10 @@ mod mod_shulker_break_tests;
 #[cfg(test)]
 #[path = "tests/double_plant_drop_tests.rs"]
 mod double_plant_drop_tests;
+
+#[cfg(test)]
+#[path = "tests/level_break_loot_tests.rs"]
+mod level_break_loot_tests;
 
 #[cfg(test)]
 mod tests {

@@ -36,6 +36,8 @@ mod raid;
 pub(in crate::game) mod region_scatter;
 mod say;
 mod selector_bounds;
+#[cfg(test)]
+mod setblock_side_data_tests;
 mod summon;
 mod targets;
 #[cfg(test)]
@@ -739,11 +741,18 @@ impl Game<'_> {
         if s.kind != 's' {
             source_candidates.extend(self.player_candidates(s));
         }
-        let source_dim = self.dim;
+        // `@s` tests the source's entity alone, in whatever level it is: `execute as` keeps
+        // the source's level and may name an entity of another.
+        let source_dim = match (s.kind, source_candidates.first()) {
+            ('s', Some(&t)) if self.target_position(t).is_none() => {
+                self.resident_target_dimension(t).unwrap_or(self.dim)
+            }
+            _ => self.dim,
+        };
         // A selector with a spatial constraint reaches the level the command
         // runs in only; an unbounded one reaches every loaded level
         // (EntitySelector.findEntities).
-        let dims = if s.world_limited() {
+        let dims = if s.kind == 's' || s.world_limited() {
             vec![source_dim]
         } else {
             self.loaded_dims()
@@ -2536,6 +2545,26 @@ impl Game<'_> {
                     .item_in_tag("minecraft:dampens_vibrations", &i.stack.item)
             });
         }
+        // `Entity.setRemoved` gets the passengers off a killed vehicle at once.
+        // A mob keeps them until its death ends, and `kill_vehicle_object`
+        // sees to a boat's and a minecart's.
+        let vehicle = (!matches!(
+            t,
+            Target::Player
+                | Target::Guest(_)
+                | Target::Mob(_)
+                | Target::Dragon(_)
+                | Target::General(_)
+                | Target::Boat(_)
+                | Target::Cart(_)
+                | Target::Knot(_)
+                | Target::DragonPart(_)
+        ))
+        .then(|| {
+            let id = crate::game::native_entities::target_id(t)?;
+            Some((id, self.target_position(t)?[1]))
+        })
+        .flatten();
         match t {
             // Stage 3's insertion joins live rows; there is nothing to kill.
             Target::General(_) => {}
@@ -2657,6 +2686,9 @@ impl Game<'_> {
             Target::Knot(_) => {}
             // No command names a part, and `kill` on one would not stop its dragon.
             Target::DragonPart(_) => {}
+        }
+        if let Some((id, y)) = vehicle {
+            self.dismount_removed_passengers(id, Some(y));
         }
         if let Some(at) = died {
             self.post_game_event("minecraft:entity_die", at, context);
@@ -3014,7 +3046,14 @@ impl Game<'_> {
                 );
                 super::block_change_cause::stash_cleared(key, data);
             }
-            self.world.block_entities.remove(&key);
+            // The level's own removal finds no mod block entity after this, so what is kept
+            // beside it (its name, lock, components and pending loot) has to go here too. For
+            // the game's own the level decides: copper chests keep it as they age.
+            let removed = self.world.block_entities.remove(&key);
+            if let Some(horizon_client::containers::BlockEntity::Mod(_)) = removed {
+                self.world.set_block_name(key, None);
+                self.world.forget_block_entity_source(key);
+            }
             self.world.clear_block_stack_id(key);
         }
         let written = self.place_state_written(pos, state, strict, command);
