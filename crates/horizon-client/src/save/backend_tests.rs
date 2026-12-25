@@ -298,9 +298,11 @@ fn asynchronous_terrain_rejections_keep_old_poi_until_the_repair_is_durable() {
     save.flush().unwrap();
     assert!(save.writes_finished().unwrap());
     let error = save.ensure_durable().unwrap_err().to_string();
-    assert!(error.contains("region record 1,0"), "{error}");
+    assert_eq!(error.matches("region record 1,0").count(), 1, "{error}");
     assert_eq!(save.failed_chunk_writes(), HashSet::from([(1, 0)]));
-    assert_eq!(save.pending_writes(), 1);
+    assert_eq!(save.pending_writes(), 2);
+    let pending_poi = save.read_record("poi", 1, 0).unwrap();
+    assert_ne!(pending_poi, old_poi);
     let on_disk = open();
     assert_eq!(on_disk.read_record("poi", 1, 0).unwrap(), old_poi);
     for x in [0, 1, 2] {
@@ -321,7 +323,7 @@ fn asynchronous_terrain_rejections_keep_old_poi_until_the_repair_is_durable() {
     let reopened = open();
     let stored = reopened.load(1, 0, registry(), biomes()).unwrap();
     assert_eq!(stored.get(1, 70, 2), 1);
-    assert_ne!(reopened.read_record("poi", 1, 0).unwrap(), old_poi);
+    assert_eq!(reopened.read_record("poi", 1, 0).unwrap(), pending_poi);
 }
 
 #[test]
@@ -453,7 +455,7 @@ fn entity(id: &str) -> Tag {
 }
 
 /// A streamer that generates the chunks `save` doesn't hold.
-fn streaming(save: Arc<SaveDir>) -> crate::streaming::Streaming {
+pub(super) fn streaming(save: Arc<SaveDir>) -> crate::streaming::Streaming {
     use crate::{blocks::BlockFacts, light::LightTables, mesher::MeshTables};
     let root = tempfile::tempdir().unwrap();
     fs::write(
@@ -672,8 +674,10 @@ fn a_generated_chunk_keeps_an_entity_record_it_could_not_read() {
     let mut world = crate::world::World::new(BlockStateId(0), 0);
     assert!(streaming(save.clone()).set_forced_loaded(&mut world, 0, 0, true));
     assert!(world.chunks[&(0, 0)].generated);
-    save.save_entities(vec![((0, 0), vec![entity("placed")])])
-        .unwrap();
+    let mut dropped = (*world.chunks[&(0, 0)]).clone();
+    dropped.entities.push(entity("placed"));
+    streaming(save.clone()).save_finished(dropped);
+    save.flush().unwrap();
     let kept = region.lock().unwrap().read(ChunkPos::new(0, 0));
     assert_eq!(kept.unwrap().unwrap().compressed, unreadable.compressed);
 }
@@ -1581,11 +1585,15 @@ fn a_native_store_keeps_an_entity_record_without_a_list_and_reads_a_missing_one_
 
     assert!(save.try_load_entities(0, 0).is_err());
     assert!(save.try_load_entities(1, 0).unwrap().is_empty());
-    save.save_entities(vec![
-        ((0, 0), vec![entity.clone()]),
-        ((1, 0), vec![entity.clone()]),
-    ])
-    .unwrap();
+    let save = Arc::new(save);
+    let stream = streaming(save.clone());
+    for x in [0, 1] {
+        let mut chunk = Chunk::empty(x, 0);
+        save.read_chunk_entities(&mut chunk);
+        chunk.entities.push(entity.clone());
+        stream.save_finished(chunk);
+    }
+    save.flush().unwrap();
     let stored = backend.read_tag("entities", 0, 0).unwrap().unwrap();
     assert_eq!(stored.tag, invalid.tag);
     assert_eq!(save.load_entities(1, 0), vec![entity]);

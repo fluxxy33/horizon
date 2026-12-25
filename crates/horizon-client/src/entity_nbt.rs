@@ -5353,11 +5353,14 @@ pub fn apply_item_components(m: &mut Mob, stack: &crate::items::ItemStack) {
             m.extra.variant = crate::mobs::finalize::add_variant(species, &name);
         }
     }
-    // Cat and Wolf.applyImplicitComponent also read the collar colour.
-    if matches!(
-        species,
-        crate::mobs::Species::Cat | crate::mobs::Species::Wolf
-    ) && let Some(name) = text(components.other("minecraft:collar_color"))
+    // Cat, Wolf and Shulker.applyImplicitComponent: the collar or shell colour.
+    let colour = match species {
+        crate::mobs::Species::Cat => Some("minecraft:cat/collar"),
+        crate::mobs::Species::Wolf => Some("minecraft:wolf/collar"),
+        crate::mobs::Species::Shulker => Some("minecraft:shulker/color"),
+        _ => None,
+    };
+    if let Some(name) = colour.and_then(|id| text(components.other(id)))
         && let Some(id) = crate::mobs::render::DYE_NAMES
             .iter()
             .position(|&v| v == name.trim_start_matches("minecraft:"))
