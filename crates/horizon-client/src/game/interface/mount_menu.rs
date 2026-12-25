@@ -341,9 +341,18 @@ impl Game<'_> {
         let body_on = body
             .as_ref()
             .is_some_and(|b| b.is_some() && m.extra.body_id().is_none());
-        m.set_saddle(saddle);
+        // `Mob.createEquipmentSlotContainer`'s `setTheItem`: a stack put in the
+        // slot is a guaranteed drop.
+        let set = |m: &mut horizon_client::mobs::Mob, slot: usize, stack: Option<ItemStack>| {
+            let put_on = stack.is_some() && m.extra.slot_stack(slot) != stack.as_ref();
+            m.extra.set_slot_stack(slot, stack);
+            if put_on {
+                horizon_client::mobs::finalize::guarantee_equipped_drop(m, slot);
+            }
+        };
+        set(m, horizon_items::equipment::SADDLE, saddle);
         if let Some(body) = body {
-            m.extra.set_body_stack(body);
+            set(m, horizon_items::equipment::BODY, body);
         }
         let mut items = items;
         let keep = m.extra.items.len().max(CHEST_SIZE);
