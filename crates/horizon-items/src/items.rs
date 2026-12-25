@@ -3376,16 +3376,18 @@ impl<R: RandomSource> LootContext<'_, R> {
                 "minecraft:set_lore" => {
                     use horizon_core::nbt::Tag;
                     let id = "minecraft:lore";
-                    let old = match stack.data().and_then(|d| d.other(id)) {
-                        Some(Tag::List(lines)) => lines.clone(),
+                    let old = match stack.component(id, self.items) {
+                        Some(Tag::List(lines)) => lines,
                         _ => Vec::new(),
                     };
                     let mut spec = f.clone();
                     spec["values"] = f["lore"].clone();
-                    let lines = horizon_world::loot::list_operation(&spec, old, |line| {
-                        horizon_client_core::scoreboard::json_to_tag(line)
-                    });
-                    stack.data_mut().set_other(id, Some(Tag::List(lines)));
+                    // `ItemLore.MAX_LINES`.
+                    let lines =
+                        horizon_world::loot::list_operation_capped(&spec, old, 256, |line| {
+                            horizon_client_core::scoreboard::json_to_tag(line)
+                        });
+                    stack.set_component(id, Tag::List(lines), self.items);
                 }
                 // EnchantWithLevelsFunction: EnchantmentHelper.enchantItem on
                 // the context's random (the End cities' gear).
@@ -6644,6 +6646,51 @@ mod tests {
         let drops = context.evaluate(&binomial, &mut LegacyRandom::new(7));
         assert_eq!(drops[0].count, 1 + 255 + 3);
     }
+    /// `SetLoreFunction` starts from the item's own lore unless the stack removes
+    /// it, keeps to 256 lines, and leaves no patch for the item's own value.
+    #[test]
+    fn set_lore_reads_and_restores_the_items_own_lore() {
+        use horizon_core::nbt::Tag;
+        let mut items = Items::for_tests(HashMap::new());
+        let Tag::Compound(prototype) =
+            horizon_client_core::scoreboard::json_to_tag(&json!({"minecraft:lore":["old"]}))
+        else {
+            unreachable!()
+        };
+        items.component_defaults =
+            Arc::new(HashMap::from([("minecraft:stick".to_owned(), prototype)]));
+        let props = horizon_world::chunk::BlockProperties::new();
+        let roll = |modifiers: Value| {
+            let table = json!({"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:stick",
+                "modifier":modifiers}]}]});
+            ctx(&items, None, &props, "")
+                .evaluate(&table, &mut LegacyRandom::new(1))
+                .remove(0)
+        };
+        let lore = |stack: &ItemStack| {
+            let saved = crate::item_data::encode_components(stack).expect("components");
+            horizon_client_core::scoreboard::tag_to_json(&saved)
+        };
+        let append = json!({"type":"minecraft:set_lore","mode":"append","lore":["new"]});
+        assert_eq!(
+            lore(&roll(append.clone())),
+            json!({"minecraft:lore": ["old", "new"]})
+        );
+        let remove = json!({"type":"minecraft:set_components","components":{"!minecraft:lore":{}}});
+        assert_eq!(
+            lore(&roll(json!([remove, append]))),
+            json!({"minecraft:lore": ["new"]})
+        );
+        let set = |lines: Vec<&str>| json!({"type":"minecraft:set_lore","mode":"replace_all","lore":lines});
+        let full = roll(json!([set(vec!["x"; 256]), append]));
+        assert_eq!(
+            lore(&full)["minecraft:lore"].as_array().map(Vec::len),
+            Some(256)
+        );
+        let restored = roll(json!([set(vec!["x"]), set(vec!["old"])]));
+        assert_eq!(restored, ItemStack::new("minecraft:stick", 1));
+    }
+
     /// `SetLoreFunction` writes the lines, then adds to them.
     #[test]
     fn set_lore_reaches_the_rolled_item() {
