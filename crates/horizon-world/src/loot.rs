@@ -1316,16 +1316,21 @@ fn nbt_path_edit(node: &mut Tag, segs: &[PathSeg], leaf: &mut dyn FnMut(&mut Tag
     }
 }
 
-/// Whether `value` is in `range`: one number provider it must equal, or a
-/// `min` and a `max`, each a provider `draw` reads. Shared with the items engine.
+/// Whether the provider `value` is in `range`: one number provider it must
+/// equal, or a `min` and a `max`, each a provider `draw` reads. With neither
+/// bound the value is not drawn. Shared with the items engine.
 pub fn value_in_range<T: PartialOrd>(
     range: &Value,
-    value: T,
+    value: &Value,
     mut draw: impl FnMut(&Value) -> T,
 ) -> bool {
     if range.is_number() || range.get("type").is_some() {
-        return value == draw(range);
+        return draw(value) == draw(range);
     }
+    if range["min"].is_null() && range["max"].is_null() {
+        return true;
+    }
+    let value = draw(value);
     (range["min"].is_null() || value >= draw(&range["min"]))
         && (range["max"].is_null() || value <= draw(&range["max"]))
 }
@@ -2897,12 +2902,10 @@ impl<R: RandomSource> Context<'_, R> {
                 // IntValueCheck and FloatValueCheck: the value drawn first,
                 // then the bounds it is tested against.
                 "minecraft:int_value_check" => {
-                    let value = self.int(&c["value"]);
-                    value_in_range(&c["test"], value, |v| self.int(v))
+                    value_in_range(&c["test"], &c["value"], |v| self.int(v))
                 }
                 "minecraft:float_value_check" => {
-                    let value = self.float(&c["value"]);
-                    value_in_range(&c["test"], value, |v| self.float(v))
+                    value_in_range(&c["test"], &c["value"], |v| self.float(v))
                 }
                 "minecraft:random_chance" => {
                     let chance = self.float(&c["chance"]);

@@ -2646,11 +2646,6 @@ impl<R: RandomSource> LootContext<'_, R> {
                         min + random.next_float() * (max - min)
                     }
                 }
-                "minecraft:binomial" => {
-                    let n = Self::number(o.get("n").unwrap_or(&Value::Null), random) as u32;
-                    let p = Self::number(o.get("p").unwrap_or(&Value::Null), random);
-                    (0..n).filter(|_| random.next_float() < p).count() as f32
-                }
                 // An unknown type gives 0, as in loot.rs `int` and `float`.
                 _ => 0.0,
             },
@@ -2671,6 +2666,12 @@ impl<R: RandomSource> LootContext<'_, R> {
             } else {
                 min + random.next_int_bound(max - min + 1).unwrap_or(0)
             };
+        }
+        // An int provider only, whose `n` is one too.
+        if v["type"].as_str() == Some("minecraft:binomial") {
+            let n = Self::int_number(&v["n"], random);
+            let p = Self::number(&v["p"], random);
+            return (0..n).filter(|_| random.next_float() < p).count() as i32;
         }
         // An int provider's constant goes through Codec.INT, which takes
         // `Number.intValue`: 2.5 is 2 and -2.5 is -2, not rounded.
@@ -2725,14 +2726,14 @@ impl<R: RandomSource> LootContext<'_, R> {
                 .flatten()
                 .all(|t| self.condition(t, random)),
             "minecraft:int_value_check" => {
-                let value = Self::int_number(&c["value"], random);
-                horizon_world::loot::value_in_range(&c["test"], value, |v| {
+                horizon_world::loot::value_in_range(&c["test"], &c["value"], |v| {
                     Self::int_number(v, random)
                 })
             }
             "minecraft:float_value_check" => {
-                let value = Self::number(&c["value"], random);
-                horizon_world::loot::value_in_range(&c["test"], value, |v| Self::number(v, random))
+                horizon_world::loot::value_in_range(&c["test"], &c["value"], |v| {
+                    Self::number(v, random)
+                })
             }
             "minecraft:random_chance" => random.next_float() < Self::number(&c["chance"], random),
             "minecraft:table_bonus" => {
@@ -5802,6 +5803,25 @@ mod tests {
             let drops = ctx(&items, None, &props, "").evaluate(&table, &mut LegacyRandom::new(1));
             assert_eq!(!drops.is_empty(), holds, "{condition}");
         }
+        // With no bounds the value is not drawn: the counts vanilla 26.4.1 draws next.
+        let any = json!({"type":"minecraft:uniform","min":1,"max":64});
+        let table = json!({"pools":[{"rolls":1,
+            "condition":{"type":"minecraft:int_value_check","value":any,"test":{}},
+            "entries":[{"type":"minecraft:item","name":"minecraft:stick",
+                "modifier":{"type":"minecraft:set_count","count":any}}]}]});
+        for (seed, count) in [(1, 47), (17, 47), (1234, 42)] {
+            let drops =
+                ctx(&items, None, &props, "").evaluate(&table, &mut LegacyRandom::new(seed));
+            assert_eq!(drops[0].count, count, "seed {seed}");
+        }
+        // A binomial's `n` is an int provider, whose uniform reaches both ends.
+        let trials = json!({"type":"minecraft:binomial","p":1.0,
+            "n":{"type":"minecraft:uniform","min":1,"max":2}});
+        let mut random = LegacyRandom::new(1);
+        let drawn: std::collections::BTreeSet<i32> = (0..50)
+            .map(|_| LootContext::int_number(&trials, &mut random))
+            .collect();
+        assert_eq!(drawn.into_iter().collect::<Vec<_>>(), [1, 2]);
     }
 
     #[test]
