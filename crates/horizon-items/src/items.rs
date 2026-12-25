@@ -3327,10 +3327,10 @@ impl<R: RandomSource> LootContext<'_, R> {
                         if !horizon_world::loot::is_instantaneous(&effect) {
                             duration = duration.wrapping_mul(20);
                         }
-                        stack
-                            .data_mut()
-                            .stew_effects
-                            .push((Arc::from(effect), duration));
+                        let data = stack.data_mut();
+                        // The new value replaces an earlier removal.
+                        data.set_other("!minecraft:suspicious_stew_effects", None);
+                        data.stew_effects.push((Arc::from(effect), duration));
                     }
                 }
                 "minecraft:enchanted_count_increase" => {
@@ -6419,6 +6419,35 @@ mod tests {
             let drops = ctx(&items, None, &props, "").evaluate(&table, &mut LegacyRandom::new(1));
             assert_eq!(drops[0].potion(), Some("minecraft:fire_resistance"));
         }
+    }
+
+    /// `SetStewEffectFunction` after the component was removed leaves the effect
+    /// alone in the patch.
+    #[test]
+    fn set_stew_effect_replaces_a_removal() {
+        use horizon_core::nbt::Tag;
+        let mut items = Items::for_tests(HashMap::new());
+        let Tag::Compound(prototype) = horizon_client_core::scoreboard::json_to_tag(
+            &json!({"minecraft:suspicious_stew_effects":[]}),
+        ) else {
+            unreachable!()
+        };
+        items.component_defaults = Arc::new(HashMap::from([(
+            "minecraft:suspicious_stew".to_owned(),
+            prototype,
+        )]));
+        let props = horizon_world::chunk::BlockProperties::new();
+        let table = json!({"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:suspicious_stew",
+            "modifier":[
+                {"type":"minecraft:set_components","components":{"!minecraft:suspicious_stew_effects":{}}},
+                {"type":"minecraft:set_stew_effect",
+                 "effects":[{"type":"minecraft:night_vision","duration":7}]}]}]}]});
+        let drops = ctx(&items, None, &props, "").evaluate(&table, &mut LegacyRandom::new(1));
+        let saved = crate::item_data::encode_components(&drops[0]).expect("components");
+        assert_eq!(
+            horizon_client_core::scoreboard::tag_to_json(&saved),
+            json!({"minecraft:suspicious_stew_effects":[{"id":"minecraft:night_vision","duration":140}]})
+        );
     }
 
     /// `SetStewEffectFunction`: seconds become ticks, an instantaneous
