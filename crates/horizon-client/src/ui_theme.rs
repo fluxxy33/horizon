@@ -752,7 +752,7 @@ static BOOT_START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock
 
 /// The boot screen while the menu is not ready yet: on pure black, the
 /// wordmark decodes from glowing blocks into its letters, left to right, then
-/// cools to white with its tagline (about two seconds, then it holds).
+/// cools to white with its tagline (1.5 seconds, then it holds).
 /// Its sound, the player's own Minecraft beacon activation from the prepared resources at
 /// `root`, starts with the first frame at `volume` (the master volume, 0..1) on the output
 /// named `device` (the player's pick; empty for the system default).
@@ -854,8 +854,13 @@ impl BootPainter {
     }
 }
 
+/// How much faster than written below the boot animation plays: its last sparks fade at 2 s
+/// there, so everything has settled within 1.5 s and a fast start cuts less of it off.
+const BOOT_SPEED: f32 = 1.35;
+
 /// The boot screen `t` seconds into its animation.
 fn draw_boot_at(atlas: &HudAtlas, batch: &mut HudBatch, t: f32) {
+    let t = t * BOOT_SPEED;
     // Pure black under everything: the frame's panorama (the title artwork
     // once the bundle is in) must not leak through.
     batch.fill(
@@ -1069,8 +1074,8 @@ mod tests {
         assert!(blue(&batch), "mid-decode, the letters glow blue");
 
         let mut batch = HudBatch::scratch([1280, 720]);
-        // Every letter, the glow and the tagline have settled by 2.2 s.
-        draw_boot_at(&atlas, &mut batch, 2.7);
+        // Every letter, the glow and the tagline have settled by 1.5 s.
+        draw_boot_at(&atlas, &mut batch, 1.5);
         assert!(!blue(&batch), "once settled, only white and grey are left");
         assert!(
             !batch.patches.is_empty(),
@@ -1106,7 +1111,7 @@ mod tests {
                 .any(|[r, _, b]| b > r + 0x40),
             "the letters decode in blue"
         );
-        let settled = frame(2.7);
+        let settled = frame(1.5);
         assert_eq!(settled[0], 0, "on pure black");
         // The wordmark is centred above the middle row's neighbourhood, in full white.
         let lit: Vec<usize> = (0..settled.len())

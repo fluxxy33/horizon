@@ -52,8 +52,20 @@ def with_embedders(paths):
     return [embedder for path in paths for embedder in (path, *EMBEDDED.get(path, ()))]
 
 
+WGPU_HAL = "third_party/wgpu-hal/"
+
+
 def needs_rust(paths):
-    return needs_rust_alone(with_embedders(paths))
+    # The vendored library tests live in verify-test, even for a README-only change there.
+    return needs_rust_alone(with_embedders(paths)) or any(path.startswith(WGPU_HAL) for path in paths)
+
+
+def needs_wgpu_hal(changes):
+    # Dropping the patch deletes the manifest too. Other deletions still need the crate's tests.
+    if ("D", WGPU_HAL + "Cargo.toml") in changes:
+        return False
+    # A missing diff has status "?" and a synthetic Cargo.lock path.
+    return any(status == "?" or path.startswith(WGPU_HAL) for status, path in changes)
 
 
 def needs_rust_alone(paths):
@@ -92,6 +104,21 @@ def needs_windows_wasm_cache(paths):
     return any(path in WINDOWS_WASM_CHECK or path.startswith(("crates/horizon-mod-wasm/",
                                                              "crates/horizon-chunk-store/", ".cargo/"))
                for path in paths)
+
+
+# The native and wasm mod pair (tools/ci/extension_pair.sh): the mod API with its macros and generator, both mod runtimes,
+# the package format, `cargo horizon-mod`, what the core hash of a wasm mod reads, and the block entity types the test
+# makes. Every push to main runs it, for the crates below these.
+EXTENSION_PAIR_PREFIXES = ("crates/horizon-mod-", "crates/cargo-horizon-mod/", "crates/horizon-guest-stack/", ".cargo/")
+EXTENSION_PAIR_FILES = {".github/workflows/ci.yml", "tools/ci/rust_changes.py", "tools/ci/extension_pair.sh",
+                        "tools/ci/rust-version", "crates/horizon-core/src/nbt.rs",
+                        "crates/horizon-client-core/src/block_entity_types.rs", *ROOT_RUST}
+
+
+def needs_extension_pair(paths):
+    return any(path in EXTENSION_PAIR_FILES
+               or path.startswith(EXTENSION_PAIR_PREFIXES) and needs_rust_alone([path])
+               for path in with_embedders(paths))
 
 
 ANDROID_CHECK = {".github/workflows/android-arm64.yml", ".github/workflows/ci.yml",
@@ -280,6 +307,8 @@ if __name__ == "__main__":
         if not args.launcher:
             mod_api = needs_mod_api(paths, lambda files: mentions_replaceable(args.base, args.head, files),
                                     declared_internals(args.base, args.head))
+            print(f"wgpu_hal={str(needs_wgpu_hal(changes)).lower()}")
             print(f"mod_api={str(mod_api).lower()}")
+            print(f"extension_pair={str(needs_extension_pair(paths)).lower()}")
             print(f"windows_wasm_cache={str(needs_windows_wasm_cache(paths)).lower()}")
             print(f"android={str(needs_android(paths)).lower()}")

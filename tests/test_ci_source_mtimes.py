@@ -340,7 +340,11 @@ class BlacksmithBuildFolderTests(unittest.TestCase):
             # Forks' pull requests mount main's disks too: a disk of their own was never saved (pull_request jobs
             # cannot), so they built from scratch.
             self.assertTrue(key.endswith("-own"), key)
-        self.assertEqual(commits, ["${{ env.SAVE_BUILD_DISK }}"] * len(keys))
+        # The queue only reads the launcher's disk, which main restores.
+        launcher = next(at for at, key in enumerate(keys) if "-verify-launcher-" in key)
+        self.assertEqual(commits.pop(launcher),
+                         "${{ github.event_name == 'merge_group' && 'false' || env.SAVE_BUILD_DISK }}")
+        self.assertEqual(commits, ["${{ env.SAVE_BUILD_DISK }}"] * (len(keys) - 1))
 
     def test_the_testbox_builds_with_verify_tests_incremental_setting(self):
         # The testbox mounts verify-test's disk, and the setting is part of every workspace crate's build hash.

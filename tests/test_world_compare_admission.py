@@ -35,11 +35,12 @@ def list_of(tag_id: int, items: list[bytes]) -> bytes:
     return struct.pack(">B", tag_id) + struct.pack(">i", len(items)) + b"".join(items)
 
 
-def level_dat() -> bytes:
-    """A gzipped level.dat whose Data.spawn.pos is read by world_info."""
-    spawn = entry(10, "spawn", compound([
-        entry(11, "pos", struct.pack(">i", 3) + struct.pack(">iii", 0, 64, 0)),
-    ]))
+def level_dat(dimension: str | None = None) -> bytes:
+    """A gzipped level.dat with a fixed spawn position and an optional dimension."""
+    fields = [entry(11, "pos", struct.pack(">i", 3) + struct.pack(">iii", 0, 64, 0))]
+    if dimension is not None:
+        fields.append(entry(8, "dimension", tag_string(dimension)))
+    spawn = entry(10, "spawn", compound(fields))
     return gzip.compress(entry(10, "", compound([
         entry(10, "Data", compound([spawn])),
     ])))
@@ -214,6 +215,32 @@ class AdmissionTests(unittest.TestCase):
         self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
         self.assertIn("1 chunks with biomes in both, 1 identical, 0 of 64 cells differ", ok.stdout)
         self.assertIn("RESULT: matches", ok.stdout)
+
+    def test_world_spawn_must_match_its_dimension_as_well_as_its_position(self):
+        worlds = {}
+        for label, dimension in (("overworld", "minecraft:overworld"), ("legacy", None),
+                                 ("nether", "minecraft:the_nether"), ("end", "minecraft:the_end")):
+            world = make_world(self.root, label, chunk=full_chunk())
+            (world / "level.dat").write_bytes(level_dat(dimension))
+            worlds[label] = world
+
+        for left, right in (("overworld", "nether"), ("nether", "overworld"),
+                            ("nether", "end"), ("legacy", "nether"), ("nether", "legacy")):
+            with self.subTest(left=left, right=right):
+                result = run_tool(self.root, worlds[left], worlds[right])
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("MISMATCH: the spawn dimension differs", result.stdout)
+                self.assertIn("RESULT: DIFFERS", result.stdout)
+                self.assertIn("minecraft:the_nether", result.stdout)
+                self.assertIn("0 of 64 cells differ", result.stdout)
+
+        # Old spawn records without a dimension denote the Overworld.
+        for left, right in (("overworld", "legacy"), ("legacy", "overworld"),
+                            ("legacy", "legacy"), ("nether", "nether"), ("end", "end")):
+            with self.subTest(left=left, right=right):
+                result = run_tool(self.root, worlds[left], worlds[right])
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("RESULT: matches", result.stdout)
 
     def test_requested_dimension_is_resolved_without_overworld_fallback(self):
         # Populated overworld only: asking for the Nether must not compare it.
