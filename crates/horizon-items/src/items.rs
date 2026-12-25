@@ -3775,17 +3775,6 @@ impl<R: RandomSource> LootContext<'_, R> {
                         }
                     }
                 }
-                // FilteredFunction: one modifier for a stack the filter accepts,
-                // another for the rest.
-                "minecraft:filtered" => {
-                    let pass = self.item_matches(&f["item_filter"], stack);
-                    let branch = if pass { &f["on_pass"] } else { &f["on_fail"] };
-                    if self.modifiers(branch, stack, random) {
-                        return true;
-                    }
-                }
-                // DiscardItem: the stack is gone.
-                "minecraft:discard" => stack.count = 0,
                 // SetContainerLootTable: the `container_loot` component.
                 "minecraft:set_loot_table" => {
                     use horizon_core::nbt::Tag;
@@ -7237,9 +7226,8 @@ mod tests {
         assert_eq!(container[0].1.count, 1);
     }
 
-    /// `ItemPredicate` in `match_tool` and in `FilteredFunction`: a list of
-    /// items, a count and any enchantment in a level range; `DiscardItem`
-    /// drops nothing.
+    /// `ItemPredicate` in `match_tool`: a list of items, a count, components and
+    /// any enchantment in a level range.
     #[test]
     fn item_predicates_read_lists_counts_and_any_enchantment() {
         let items = Items::for_tests(HashMap::new());
@@ -7274,15 +7262,6 @@ mod tests {
             let drops =
                 ctx(&items, Some(&tool), &props, "").evaluate(&table, &mut LegacyRandom::new(1));
             assert_eq!(!drops.is_empty(), holds, "{predicate}");
-        }
-        for (item, expected) in [("minecraft:stick", vec![4]), ("minecraft:apple", vec![])] {
-            let table = json!({"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":item,
-            "modifier":{"type":"minecraft:filtered",
-                "item_filter":{"items":["minecraft:stick"]},
-                "on_pass":{"type":"minecraft:set_count","count":4},
-                "on_fail":{"type":"minecraft:discard"}}}]}]});
-            let drops = ctx(&items, None, &props, "").evaluate(&table, &mut LegacyRandom::new(1));
-            assert_eq!(drops.iter().map(|s| s.count).collect::<Vec<_>>(), expected);
         }
     }
 
