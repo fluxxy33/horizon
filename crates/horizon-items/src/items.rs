@@ -3377,6 +3377,10 @@ impl<R: RandomSource> LootContext<'_, R> {
                         };
                         horizon_world::loot::tag_merge_into(&mut data, &tag);
                         let data = (!data.is_empty()).then_some(Tag::Compound(data));
+                        if data.is_some() {
+                            // The new value replaces an earlier removal.
+                            stack.data_mut().set_other("!minecraft:custom_data", None);
+                        }
                         stack.data_mut().set_other(id, data);
                         stack.tidy();
                     }
