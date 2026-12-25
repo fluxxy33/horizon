@@ -3379,7 +3379,10 @@ impl<R: RandomSource> LootContext<'_, R> {
                         let pick = random.next_int_bound(options.len() as i32).unwrap_or(0);
                         let id = loot_namespaced(&options[pick as usize]);
                         let id = horizon_core::nbt::Tag::String(id.as_str().into());
-                        stack.data_mut().set_other("minecraft:instrument", Some(id));
+                        let data = stack.data_mut();
+                        // The new value replaces an earlier removal.
+                        data.set_other("!minecraft:instrument", None);
+                        data.set_other("minecraft:instrument", Some(id));
                     }
                 }
                 // ApplyExplosionDecay: each item survives with 1 / radius.
