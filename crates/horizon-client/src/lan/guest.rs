@@ -3499,7 +3499,8 @@ fn encode_stack(
                                 .collect()
                         },
                         resolved: w.resolved,
-                        ..Default::default()
+                        title_filtered: w.title_filtered.clone(),
+                        pages_filtered: w.pages_filtered.clone(),
                     },
                 ),
             ));

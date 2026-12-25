@@ -3572,12 +3572,10 @@ impl<R: RandomSource> LootContext<'_, R> {
                     } else {
                         "minecraft:written_book_content"
                     };
-                    let mut content = crate::item_data::components_tag(0, stack.data())
-                        .and_then(|saved| match saved.get(id) {
-                            Some(Tag::Compound(map)) => Some(map.clone()),
-                            _ => None,
-                        })
-                        .unwrap_or_default();
+                    let mut content = match stack.component(id, self.items) {
+                        Some(Tag::Compound(map)) => map,
+                        _ => Default::default(),
+                    };
                     if k == "minecraft:set_book_cover" {
                         for field in ["title", "author"] {
                             if !f[field].is_null() {
@@ -3604,10 +3602,11 @@ impl<R: RandomSource> LootContext<'_, R> {
                             json_to_tag,
                         );
                         content.insert("pages".into(), Tag::List(pages));
+                        // `WrittenBookContent.withReplacedPages`: the new pages are
+                        // still to be resolved.
+                        content.remove(&"resolved".into());
                     }
-                    stack
-                        .data_mut()
-                        .set_loot_component(id, &Some(Tag::Compound(content)));
+                    stack.set_component(id, Tag::Compound(content), self.items);
                 }
                 // SetContainerContents: the entries roll into the named
                 // container component of the output stack, replacing what
@@ -6946,6 +6945,29 @@ mod tests {
         let data = drops[0].data().expect("components");
         assert_eq!(data.custom_name_plain().as_deref(), Some("Loot"));
         assert!(data.other("minecraft:custom_data").is_some(), "{data:?}");
+    }
+
+    /// The book functions keep the filtered halves of what they are given, and
+    /// new pages are to be resolved again.
+    #[test]
+    fn book_functions_keep_filtered_text_and_reopen_resolution() {
+        let items = Items::for_tests(HashMap::new());
+        let props = horizon_world::chunk::BlockProperties::new();
+        let table = json!({"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:written_book",
+            "modifier":[
+                {"type":"minecraft:set_components","components":{"minecraft:written_book_content":
+                    {"title":"Old","author":"Ada","pages":["one"],"resolved":true}}},
+                {"type":"minecraft:set_book_cover","title":{"raw":"Rude","filtered":"Nice"}},
+                {"type":"minecraft:set_written_book_pages","mode":"append",
+                 "pages":[{"raw":"two","filtered":"2"}]}]}]}]});
+        let drops = ctx(&items, None, &props, "").evaluate(&table, &mut LegacyRandom::new(1));
+        let saved = crate::item_data::encode_components(&drops[0]).expect("components");
+        let saved = horizon_client_core::scoreboard::tag_to_json(&saved);
+        assert_eq!(
+            saved["minecraft:written_book_content"],
+            json!({"title":{"raw":"Rude","filtered":"Nice"},"author":"Ada",
+                "pages":[{"raw":"one"},{"raw":"two","filtered":"2"}]})
+        );
     }
 
     /// `SetBookCoverFunction`, `SetWrittenBookPagesFunction` and

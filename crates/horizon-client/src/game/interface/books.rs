@@ -606,6 +606,8 @@ impl Game<'_> {
                 generation: 0,
                 pages,
                 page_tags: Vec::new(),
+                title_filtered: None,
+                pages_filtered: Vec::new(),
                 // `signBook`'s `new WrittenBookContent(..., true)`: the pages
                 // are literals, so the content is already resolved.
                 resolved: true,
@@ -2621,7 +2623,7 @@ mod lectern_page_resolution_tests {
             generation: 0,
             pages: vec![String::new(), String::new(), String::new()],
             page_tags: vec![selector("1"), selector("3"), score],
-            resolved: false,
+            ..Default::default()
         });
         book
     }
