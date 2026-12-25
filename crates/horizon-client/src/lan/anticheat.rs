@@ -1199,9 +1199,11 @@ impl Hub {
         };
         let down = Vec3::new(0.0, -0.1, 0.0);
         #[allow(clippy::disallowed_methods)]
-        let held = scene
-            .resolve(feet, down, 0.0, false)
-            .is_ok_and(|done| done.y > down.y);
+        let held = g.with_client_collisions(|| {
+            scene
+                .resolve(feet, down, 0.0, false)
+                .is_ok_and(|done| done.y > down.y)
+        });
         Some(held)
     }
 

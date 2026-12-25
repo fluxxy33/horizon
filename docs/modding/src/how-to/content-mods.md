@@ -773,8 +773,17 @@ optional and ignored if the named tab isn't loaded. Cycles are errors.
 The title is a lang key or English text: `"title": "itemGroup.ruby"` uses that
 key from the mod's lang files. A lang file's `itemGroup.<mod id>.<file name>`
 (`creative_tab/gems.json` →
-`itemGroup.ruby.gems`) translates any title. A mod's items join the search tab
-under their names.
+`itemGroup.ruby.gems`) translates any title.
+
+Put each item you want players to find in a creative tab. Search starts with
+vanilla's entries in vanilla order, followed by stacks that mods append to
+vanilla tabs. It then lists the mod tabs in tab order, keeping the first copy
+of each item and component combination. If you list only named variants,
+Search shows only those variants.
+
+Unlike vanilla, Horizon adds one plain stack at the end for each new mod item
+that no tab lists. Many published mods rely on this fallback. Removing a
+declared variant with a resource pack or hook does not create a plain stack.
 
 A declaration only makes a new tab. To edit any tab, including vanilla tabs
 such as `minecraft:ingredients` or a tab declared by another mod, native and
@@ -784,10 +793,18 @@ after an anchor stack, or remove a stack. Matching uses the item and components,
 not stack count. Search, Hotbar, and Inventory can be edited too; this changes
 their catalog contents, not a player's inventory or saved toolbars.
 Insertions with no matching anchor or with a stack already in the tab do
-nothing. Category inserts also reach Search near the same anchor if it is
-there. A category removal drops the matching stack from Search only when no
-other category still shows it. Search-specific edits run after the category
-edits and can change Search without changing those tabs. Hotbar edits also
+nothing.
+
+For vanilla categories, inserts also reach Search near the same anchor if it
+is there. A removal drops the matching stack from Search only when no other
+category still shows it.
+
+A mod's own tab contributes its finished stacks to Search. Inserts follow the
+tab's final order. Removing a stack from that tab removes only its contribution.
+If vanilla already lists the stack in Search, edit Search directly to remove it.
+
+Search-specific edits run after the category edits and can change Search
+without changing those tabs. Hotbar edits also
 apply to the saved toolbar grid while it is open; they do not change the
 saved toolbar file. Inventory catalog entries do not modify the survival
 inventory grid.
@@ -1488,6 +1505,25 @@ replaces something a mod's density function needs, that function is left out of 
 own generator for keeps it over a mod's `dimension/` file. A dimension type must have both `min_y` and `height`. A
 world saved with a mod's terrain does not open without the mod, or when the mod's dimension type has no valid range.
 Nor does a level open with a range that its last saved chunks' blocks don't fit in, wherever that range comes from.
+
+**Choices made on Create World.** Code can give a world preset its own Customize screen: `register_preset_editors` names
+the preset and the screen, the screen hooks draw it, and `set_preset_editor_dimensions` changes the new world's dimension
+stems. Put your own choices (a size, a depth, an option) in the overworld stem's `generator`, under names in your
+namespace; Done saves them with the world. In the world, `world_gen_dimensions` on the server reads them back, on every
+start. Read it in `level_load`, which comes before any chunk of the level, and keep what your chunk generator needs, as a
+generator has no host of its own:
+
+```rust,ignore
+fn level_load(&self, host: &mut dyn ServerHost, event: &mut LevelLoadEvent<'_>) {
+    let size = host.world_gen_dimensions().and_then(|stems| {
+        match stems.get(&"minecraft:overworld".into())?.get("generator")?.get("example:size")? {
+            Tag::Int(size) => Some(*size),
+            _ => None,
+        }
+    });
+    // ...
+}
+```
 
 A pool element may be one of Lithostitched's: `lithostitched:limited` (`delegate`, `limit`, `min_depth`) places its
 `delegate` at most `limit` times in one structure start, and `lithostitched:guaranteed` (`delegate`, `count`,

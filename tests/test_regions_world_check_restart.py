@@ -93,6 +93,54 @@ class Deaths(unittest.TestCase):
 class EntityConservation(unittest.TestCase):
     STATS = {'files': 2, 'external_chunks': 0}
 
+    def test_saved_markers_are_conserved_but_dropped_items_may_disappear(self):
+        tool = Path(we.__file__)
+
+        def world(root, entities):
+            folder = root / 'dimensions' / 'minecraft' / 'overworld' / 'entities'
+            folder.mkdir(parents=True)
+            data = b'\x0a\x00\x00\x09\x00\x08Entities\x0a' + struct.pack('>I', len(entities))
+            for uuid, kind in entities:
+                name = ('minecraft:' + kind).encode()
+                data += (b'\x08\x00\x02id' + struct.pack('>H', len(name)) + name
+                         + b'\x0b\x00\x04UUID' + struct.pack('>5I', 4, uuid, 0, 0, 0) + b'\x00')
+            data += b'\x00'
+            (folder / 'r.0.0.mca').write_bytes(
+                struct.pack('>I', 513).ljust(8192, b'\x00')
+                + (struct.pack('>IB', len(data) + 1, 3) + data).ljust(4096, b'\x00'))
+
+        def run(*args):
+            return subprocess.run([sys.executable, str(tool), *map(str, args)],
+                                  capture_output=True, text=True, timeout=15)
+
+        marker, stand, item = (1, 'marker'), (2, 'armor_stand'), (3, 'item')
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            snapshots = {
+                'before': [marker, stand, item], 'lost-marker': [stand, item],
+                'lost-item': [marker, stand], 'lost-stand': [marker, item],
+            }
+            for name, entities in snapshots.items():
+                world(root / name, entities)
+                result = run('count', root / name, '--json', root / (name + '.json'))
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+            for name, lost_kinds in (
+                ('before', {}), ('lost-marker', {'marker': 1}),
+                ('lost-item', {}), ('lost-stand', {'armor_stand': 1}),
+            ):
+                with self.subTest(snapshot=name):
+                    result = run('compare', root / 'before.json', root / (name + '.json'))
+                    self.assertEqual(result.returncode, int(bool(lost_kinds)), result.stdout + result.stderr)
+                    report = json.loads(result.stdout)
+                    self.assertEqual(report['lost_kinds'], lost_kinds)
+                    self.assertEqual(report['lost'], sum(lost_kinds.values()))
+
+            with self.subTest(snapshot='count classifications'):
+                counted = json.loads((root / 'before.json').read_text())[OW]
+                self.assertEqual({e['kind']: e['persistent'] for e in counted},
+                                 {'marker': True, 'armor_stand': True, 'item': False})
+
     def test_external_entity_chunks_are_counted_and_missing_sidecars_fail(self):
         tool = Path(we.__file__)
 
