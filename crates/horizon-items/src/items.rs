@@ -2831,7 +2831,7 @@ impl<R: RandomSource> LootContext<'_, R> {
         }
     }
     /// `ItemPredicate.test` for the fields this engine reads: `items` (an id, a
-    /// tag or a list), `count`, `enchantments` and `custom_data`.
+    /// tag or a list), `count`, exact `components`, `enchantments` and `custom_data`.
     fn item_matches(&self, p: &Value, stack: &ItemStack) -> bool {
         // MinMaxBounds.Ints: a number is an exact bound.
         let within = |bounds: &Value, n: u32| match bounds.as_i64() {
@@ -2875,7 +2875,25 @@ impl<R: RandomSource> LootContext<'_, R> {
             .is_none_or(|pattern| {
                 horizon_world::loot::custom_data_matches(pattern, stack.custom_data())
             });
-        items_ok && within(&p["count"], stack.count) && enchants_ok && custom_ok
+        // DataComponentExactPredicate: the stack's value, or its item's, equals each.
+        let components_ok = p["components"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .all(|(id, want)| {
+                let id = loot_namespaced(id);
+                let wants = if id == "minecraft:custom_data" {
+                    custom_data_tags(want).unwrap_or_default()
+                } else {
+                    vec![horizon_client_core::scoreboard::json_to_tag(want)]
+                };
+                stack.component(&id, self.items).is_some_and(|have| {
+                    wants
+                        .iter()
+                        .any(|want| crate::item_data::same_component_value(&id, &have, want))
+                })
+            });
+        items_ok && within(&p["count"], stack.count) && enchants_ok && custom_ok && components_ok
     }
     /// `EntryBase.getWeight`: `max(floor(weight + quality * luck), 0)`. The
     /// pool consumer keeps a candidate iff this is positive, so expansion
@@ -3233,9 +3251,14 @@ impl<R: RandomSource> LootContext<'_, R> {
     /// one id; every enchantment when absent (`registryAccess().listElements`).
     fn enchant_pool(e: &crate::enchant::Enchantments, options: &Value) -> Vec<Arc<str>> {
         match options {
-            Value::String(s) if s.starts_with('#') => e.tag(s).to_vec(),
-            Value::String(s) => vec![Arc::from(s.as_str())],
-            Value::Array(a) => a.iter().filter_map(|x| x.as_str().map(Arc::from)).collect(),
+            Value::String(s) => match s.strip_prefix('#') {
+                Some(tag) => e.tag(&loot_namespaced(tag)).to_vec(),
+                None => vec![Arc::from(loot_namespaced(s))],
+            },
+            Value::Array(a) => a
+                .iter()
+                .filter_map(|x| Some(Arc::from(loot_namespaced(x.as_str()?))))
+                .collect(),
             _ => e.list.iter().map(|x| Arc::clone(&x.id)).collect(),
         }
     }
@@ -7055,6 +7078,8 @@ mod tests {
         let props = horizon_world::chunk::BlockProperties::new();
         let mut tool = ItemStack::new("minecraft:iron_axe", 1);
         tool.enchant("minecraft:sharpness", 3);
+        tool.data_mut()
+            .set_loot_name("minecraft:custom_name", &json!("Keep"));
         let any =
             |levels: Value| json!({"predicates":{"minecraft:enchantments":[{"levels":levels}]}});
         for (predicate, holds) in [
@@ -7065,6 +7090,13 @@ mod tests {
             (json!({"items":["minecraft:shears"]}), false),
             (json!({"count":1}), true),
             (json!({"count":{"min":2}}), false),
+            (
+                json!({"predicates":{"minecraft:enchantments":[{"enchantments":["sharpness"]}]}}),
+                true,
+            ),
+            (json!({"components":{"custom_name":"Keep"}}), true),
+            (json!({"components":{"custom_name":"Other"}}), false),
+            (json!({"components":{"minecraft:lore":["x"]}}), false),
             (any(json!({"min":3})), true),
             (any(json!(2)), false),
         ] {

@@ -965,6 +965,20 @@ impl ItemStack {
     pub fn data_mut(&mut self) -> &mut StackData {
         Arc::make_mut(self.extra.get_or_insert_default())
     }
+    /// `ItemStack.get` as NBT: the stack's own component, else its item's
+    /// unless the stack removes it.
+    pub fn component(&self, id: &str, items: &crate::items::Items) -> Option<Tag> {
+        let own = components_tag(self.damage, self.data());
+        if let Some(value) = own.as_ref().and_then(|own| own.get(id)) {
+            return Some(value.clone());
+        }
+        let removed = format!("!{id}");
+        if self.data().is_some_and(|d| d.other(&removed).is_some()) {
+            return None;
+        }
+        let prototype = items.component_defaults.get(&*self.item)?;
+        prototype.get(&JavaString::from(id)).cloned()
+    }
     /// Drops an all-default component box so equal stacks compare equal.
     pub fn tidy(&mut self) {
         if self.extra.as_ref().is_some_and(|d| d.is_empty()) {
