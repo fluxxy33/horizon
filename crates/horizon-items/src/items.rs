@@ -3183,7 +3183,7 @@ impl<R: RandomSource> LootContext<'_, R> {
             // Each stack takes the entry's, the pool's and the table's functions.
             for stack in self.dynamic {
                 let mut stack = stack.clone();
-                if self.modifiers(&modifiers, &mut stack, random) || sink(random, stack, true) {
+                if self.modify(&modifiers, &mut stack, random) || sink(random, stack, true) {
                     return true;
                 }
             }
@@ -3307,16 +3307,6 @@ impl<R: RandomSource> LootContext<'_, R> {
                     // `ItemStack.getCount` of a discarded stack stays 0.
                     if &*stack.item != "minecraft:air" {
                         stack.count = total as u32;
-                    }
-                }
-                // SetItemFunction: the stack becomes the item, its count and
-                // components kept (`ItemStack.transmuteCopy`).
-                "minecraft:set_item" => {
-                    if stack.count == 0 {
-                        // An empty stack copies to `ItemStack.EMPTY`, which stays air.
-                        *stack = ItemStack::new("minecraft:air", 0);
-                    } else if let Some(item) = f["item"].as_str() {
-                        stack.item = Arc::from(loot_namespaced(item));
                     }
                 }
                 // SetItemDamageFunction.run: check damageability before the
@@ -6450,14 +6440,13 @@ mod tests {
         assert_eq!(drops[0].count, 1);
     }
 
-    /// A pool's functions run on each stack a `dynamic` entry emits, and an
-    /// empty stack stays empty through `SetItemFunction`.
+    /// A pool's functions run on each stack a `dynamic` entry emits.
     #[test]
-    fn set_item_runs_on_dynamic_drops_and_leaves_an_empty_stack() {
+    fn functions_run_on_each_dynamic_drop() {
         let items = Items::for_tests(HashMap::new());
         let props = horizon_world::chunk::BlockProperties::new();
-        let set_item = json!({"type":"minecraft:set_item","item":"minecraft:apple"});
-        let table = json!({"pools":[{"rolls":1,"modifier":set_item,
+        let table = json!({"pools":[{"rolls":1,
+            "modifier":{"type":"minecraft:set_count","count":1,"add":true},
             "entries":[{"type":"minecraft:dynamic","name":"minecraft:sherds"}]}]});
         let mut named = ItemStack::new("minecraft:brick", 2);
         named
@@ -6472,31 +6461,15 @@ mod tests {
         let drops =
             items.roll_block_table(&table, "minecraft:decorated_pot", &props, roll, &mut random);
         let seen: Vec<_> = drops.iter().map(|d| (&*d.item, d.count)).collect();
-        assert_eq!(seen, [("minecraft:apple", 1), ("minecraft:apple", 2)]);
+        assert_eq!(
+            seen,
+            [
+                ("minecraft:angler_pottery_sherd", 2),
+                ("minecraft:brick", 3)
+            ]
+        );
         let name = drops[1].data().and_then(|d| d.custom_name_plain());
         assert_eq!(name.as_deref(), Some("Kept"));
-
-        let table = json!({"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:stick",
-            "modifier":[{"type":"minecraft:set_count","count":0}, set_item,
-                {"type":"minecraft:set_count","count":3}]}]}]});
-        let drops = ctx(&items, None, &props, "").evaluate(&table, &mut LegacyRandom::new(1));
-        assert_eq!(drops, []);
-    }
-
-    /// `SetItemFunction` changes the item and keeps the count and the name.
-    #[test]
-    fn set_item_keeps_the_count_and_components() {
-        let items = Items::for_tests(HashMap::new());
-        let props = horizon_world::chunk::BlockProperties::new();
-        let table = json!({"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:stick",
-            "modifier":[
-                {"type":"minecraft:set_count","count":3},
-                {"type":"minecraft:set_name","name":"Kept"},
-                {"type":"minecraft:set_item","item":"minecraft:apple"}]}]}]});
-        let drops = ctx(&items, None, &props, "").evaluate(&table, &mut LegacyRandom::new(1));
-        assert_eq!((&*drops[0].item, drops[0].count), ("minecraft:apple", 3));
-        let data = drops[0].data().expect("components");
-        assert_eq!(data.custom_name_plain().as_deref(), Some("Kept"));
     }
 
     #[test]
