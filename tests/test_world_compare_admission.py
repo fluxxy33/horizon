@@ -74,6 +74,21 @@ def full_chunk(biome: str = "minecraft:plains", *, stone_by_section=(True,)) -> 
         entry(9, "sections", list_of(10, sections)),
     ]))
 
+def status_chunk(fields, *, version=5141, block="minecraft:stone", biome="minecraft:plains", cx=0):
+    """One full-size section of current-format terrain; the caller names its status key(s)."""
+    section = compound([
+        entry(1, "Y", struct.pack(">b", 0)),
+        entry(10, "block_states", compound([entry(9, "palette", list_of(8, [tag_string(block)]))])),
+        entry(10, "biomes", compound([entry(9, "palette", list_of(8, [tag_string(biome)]))])),
+    ])
+    return entry(10, "", compound([
+        entry(3, "DataVersion", struct.pack(">i", version)),
+        entry(3, "xPos", struct.pack(">i", cx)),
+        entry(3, "zPos", struct.pack(">i", 0)),
+        *(entry(8, key, tag_string(value)) for key, value in fields.items()),
+        entry(9, "sections", list_of(10, [section])),
+    ]))
+
 
 def structure_only_chunk() -> bytes:
     """A chunk with a structure start but no terrain sections and no biomes yet."""
@@ -98,6 +113,7 @@ def region_file(chunks: dict[tuple[int, int], bytes]) -> bytes:
         sector = 2 + index
         offset = (cx + cz * 32) * 4
         header[offset:offset + 3] = sector.to_bytes(3, "big")
+        header[offset + 3] = 1
         blocks += struct.pack(">I", len(raw) + 1) + b"\x03" + raw
         while len(blocks) % 4096:
             blocks += b"\x00"
@@ -160,6 +176,54 @@ class AdmissionTests(unittest.TestCase):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name)
+
+    def test_full_terrain_uses_current_and_legacy_status_keys(self):
+        lower = {"status": "minecraft:full"}
+        upper = {"Status": "minecraft:full"}
+        conflict = {"status": "minecraft:full", "Status": "minecraft:structure_starts"}
+        for label, left, right, version in (
+            ("modern", lower, lower, 5141),
+            ("legacy", upper, upper, 5115),
+            ("mixed", lower, upper, 5141),
+            ("conflicting", conflict, lower, 5141),
+        ):
+            with self.subTest(case=label):
+                a = make_world(self.root, label + "A", chunk=status_chunk(left, version=version))
+                b = make_world(self.root, label + "B", chunk=status_chunk(right, version=version, block="minecraft:deepslate"))
+                for reference, compared in ((a, b), (b, a)):
+                    result = run_tool(self.root, reference, compared)
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertIn("chunks A and B both saved: 1, as full: 1", result.stdout)
+                    self.assertRegex(result.stdout, r"minecraft:stone\s+0\.0%")
+                    self.assertIn("RESULT: DIFFERS", result.stdout)
+                same = make_world(self.root, label + "same", chunk=status_chunk(right, version=version))
+                result = run_tool(self.root, a, same)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("chunks A and B both saved: 1, as full: 1", result.stdout)
+                self.assertRegex(result.stdout, r"minecraft:stone\s+100\.0%")
+
+    def test_current_pre_biome_status_skips_stale_biome_and_terrain_data(self):
+        complete = {"status": "minecraft:full"}
+        for label, early in (
+            ("early", {"status": "minecraft:structure_starts"}),
+            ("conflict", {"status": "minecraft:structure_references", "Status": "minecraft:full"}),
+        ):
+            with self.subTest(case=label):
+                a = make_world(self.root, label + "A")
+                b = make_world(self.root, label + "B")
+                full = status_chunk(complete)
+                # The pre-biome chunk's stale palettes must not be treated as generated coverage.
+                (a / "region/r.0.0.mca").write_bytes(region_file({
+                    (0, 0): full, (1, 0): status_chunk(early, biome="minecraft:desert", cx=1),
+                }))
+                (b / "region/r.0.0.mca").write_bytes(region_file({
+                    (0, 0): full, (1, 0): status_chunk(complete, block="minecraft:deepslate", cx=1),
+                }))
+                for reference, compared in ((a, b), (b, a)):
+                    result = run_tool(self.root, reference, compared)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn("chunks A and B both saved: 2, as full: 1", result.stdout)
+                    self.assertIn("1 chunks with biomes in both, 1 identical, 0 of 4096 cells differ", result.stdout)
 
     def test_compares_all_block_biomes(self):
         a = make_world(self.root, "blockA", chunk=biome_chunk(5141, 4096, 0))
