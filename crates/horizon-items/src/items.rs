@@ -3237,6 +3237,10 @@ impl<R: RandomSource> LootContext<'_, R> {
     /// was never accepted), and the roll aborts. A legitimately empty
     /// selection (`Ok(None)` from `weighted`) does not abort.
     fn modifiers(&self, m: &Value, stack: &mut ItemStack, random: &mut R) -> bool {
+        // Too deep a chain is skipped, as in the main engine.
+        let Some(_level) = horizon_world::loot::nesting::enter() else {
+            return false;
+        };
         let list: Vec<&Value> = match m {
             Value::Array(a) => a.iter().collect(),
             Value::Object(_) | Value::String(_) => vec![m],
@@ -6505,6 +6509,36 @@ mod tests {
             context.evaluate(&squared, &mut LegacyRandom::new(7)).len(),
             1
         );
+    }
+
+    /// A chain of different modifiers longer than the shared depth limit is cut
+    /// there, as in the main engine.
+    #[test]
+    fn a_modifier_chain_past_the_depth_limit_is_skipped() {
+        let mut items = Items::for_tests(HashMap::new());
+        let chain = |links: u32| {
+            let mut chain: HashMap<String, Value> = (0..links)
+                .map(|n| (format!("test:m{n}"), json!([format!("test:m{}", n + 1)])))
+                .collect();
+            let last = json!({"type":"minecraft:set_count","count":5});
+            chain.insert(format!("test:m{links}"), last);
+            Arc::new(chain)
+        };
+        let props = horizon_world::chunk::BlockProperties::new();
+        let table = json!({"pools":[{"rolls":1,"entries":[
+            {"type":"minecraft:item","name":"minecraft:stick","modifier":"test:m0"}]}]});
+        let mut count = |links: u32| {
+            items.item_modifiers = chain(links);
+            let roll = || ctx(&items, None, &props, "").evaluate(&table, &mut LegacyRandom::new(1));
+            // The server thread's stack; a test's own is smaller.
+            std::thread::scope(|scope| {
+                let thread = std::thread::Builder::new().stack_size(8 << 20);
+                let drops = thread.spawn_scoped(scope, roll).unwrap().join().unwrap();
+                drops[0].count
+            })
+        };
+        assert_eq!(count(10), 5);
+        assert_eq!(count(horizon_world::loot::nesting::MAX_DEPTH), 1);
     }
 
     /// A string in a table's modifiers runs the item modifier it names; one
