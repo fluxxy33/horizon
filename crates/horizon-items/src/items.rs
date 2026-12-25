@@ -3296,6 +3296,16 @@ impl<R: RandomSource> LootContext<'_, R> {
                     if &*stack.item == "minecraft:book" {
                         stack.item = Arc::from("minecraft:enchanted_book");
                     }
+                    // `EnchantmentHelper.updateEnchantments`: nothing to update on a
+                    // stack whose component was removed.
+                    let removed = if &*stack.item == "minecraft:enchanted_book" {
+                        "!minecraft:stored_enchantments"
+                    } else {
+                        "!minecraft:enchantments"
+                    };
+                    if stack.data().is_some_and(|d| d.other(removed).is_some()) {
+                        continue;
+                    }
                     let mut levels = stack.crafting_enchantments().to_vec();
                     for (id, provided) in provided {
                         let slot = levels.iter().position(|(name, _)| **name == *id);
@@ -3303,7 +3313,7 @@ impl<R: RandomSource> LootContext<'_, R> {
                             Some(slot) if f["add"].as_bool() == Some(true) => levels[slot].1 as i32,
                             _ => 0,
                         };
-                        let level = base.saturating_add(provided).clamp(0, 255) as u32;
+                        let level = base.wrapping_add(provided).clamp(0, 255) as u32;
                         match slot {
                             Some(slot) if level == 0 => {
                                 levels.remove(slot);
@@ -7161,6 +7171,42 @@ mod tests {
                 .and_then(|t| t.get("kept")),
             Some(&horizon_core::nbt::Tag::Int(1))
         );
+    }
+
+    /// `SetEnchantmentsFunction`: an added level wraps as Java's `int` before it
+    /// is clamped, and a removed component stays removed.
+    #[test]
+    fn set_enchantments_wraps_and_respects_a_removed_component() {
+        use horizon_core::nbt::Tag;
+        let mut items = Items::for_tests(HashMap::new());
+        let Tag::Compound(prototype) =
+            horizon_client_core::scoreboard::json_to_tag(&json!({"minecraft:enchantments":{}}))
+        else {
+            unreachable!()
+        };
+        items.component_defaults = Arc::new(HashMap::from([(
+            "minecraft:iron_sword".to_owned(),
+            prototype,
+        )]));
+        let props = horizon_world::chunk::BlockProperties::new();
+        let roll = |modifiers: Value| {
+            let table = json!({"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:iron_sword",
+                "modifier":modifiers}]}]});
+            ctx(&items, None, &props, "")
+                .evaluate(&table, &mut LegacyRandom::new(1))
+                .remove(0)
+        };
+        let wrapped = roll(json!([
+            {"type":"minecraft:set_enchantments","enchantments":{"minecraft:sharpness":1}},
+            {"type":"minecraft:set_enchantments","add":true,
+             "enchantments":{"minecraft:sharpness":2147483647}}]));
+        assert_eq!(wrapped.enchantments(), []);
+        let removed = roll(json!([
+            {"type":"minecraft:set_components","components":{"!minecraft:enchantments":{}}},
+            {"type":"minecraft:set_enchantments","enchantments":{"minecraft:sharpness":1}}]));
+        assert_eq!(removed.enchantments(), []);
+        let data = removed.data().expect("the removal");
+        assert!(data.other("!minecraft:enchantments").is_some());
     }
 
     /// `SetEnchantmentsFunction` sets, adds and removes levels, and turns a
