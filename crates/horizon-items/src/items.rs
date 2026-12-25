@@ -3443,15 +3443,16 @@ impl<R: RandomSource> LootContext<'_, R> {
                 "minecraft:set_custom_model_data" => {
                     use horizon_core::nbt::Tag;
                     let id = "minecraft:custom_model_data";
-                    let old = stack.data().and_then(|d| d.other(id));
-                    let content = horizon_world::loot::custom_model_data(old, f, |v, float| {
-                        if float {
-                            Tag::Float(Self::number(v, random).to_bits())
-                        } else {
-                            Tag::Int(Self::int_number(v, random))
-                        }
-                    });
-                    stack.data_mut().set_other(id, Some(content));
+                    let old = stack.component(id, self.items);
+                    let content =
+                        horizon_world::loot::custom_model_data(old.as_ref(), f, |v, float| {
+                            if float {
+                                Tag::Float(Self::number(v, random).to_bits())
+                            } else {
+                                Tag::Int(Self::int_number(v, random))
+                            }
+                        });
+                    stack.set_component(id, content, self.items);
                 }
                 // SetAttributesFunction: each modifier's slot is picked
                 // from its groups, then its amount drawn, in order
@@ -6757,6 +6758,50 @@ mod tests {
         );
         // Omitted `replace` defaults to true, as vanilla's codec does.
         assert_eq!(rows(&roll(None)[0]), rows(&roll(Some(true))[0]));
+    }
+
+    /// `SetCustomModelDataFunction` starts from the item's own value unless the
+    /// stack removes it, keeps a list saved as an array, and reads RGB colors.
+    #[test]
+    fn set_custom_model_data_builds_on_the_effective_value() {
+        use horizon_core::nbt::Tag;
+        let mut items = Items::for_tests(HashMap::new());
+        let Tag::Compound(prototype) = horizon_client_core::scoreboard::json_to_tag(
+            &json!({"minecraft:custom_model_data":{"strings":["ruby"]}}),
+        ) else {
+            unreachable!()
+        };
+        items.component_defaults =
+            Arc::new(HashMap::from([("minecraft:stick".to_owned(), prototype)]));
+        let props = horizon_world::chunk::BlockProperties::new();
+        let roll = |modifiers: Value| {
+            let table = json!({"pools":[{"rolls":1,"entries":[
+                {"type":"minecraft:item","name":"minecraft:stick","modifier":modifiers}]}]});
+            let drops = ctx(&items, None, &props, "").evaluate(&table, &mut LegacyRandom::new(1));
+            let saved = crate::item_data::encode_components(&drops[0]).expect("components");
+            horizon_client_core::scoreboard::tag_to_json(&saved)
+        };
+        // The packed colors vanilla 26.4.1 gives for these triplets.
+        let colors = json!({"type":"minecraft:set_custom_model_data","colors":{"mode":"replace_all",
+            "values":[[1,0,0],[0,1,0],[0.2,0.4,0.6],[0.5,0,1],255]}});
+        let packed = json!([-65536, -16711936, -13408615, -8453889, 255]);
+        assert_eq!(
+            roll(colors.clone()),
+            json!({"minecraft:custom_model_data": {"strings": ["ruby"], "colors": packed}})
+        );
+        let remove = json!({"type":"minecraft:set_components","components":{"!minecraft:custom_model_data":{}}});
+        assert_eq!(
+            roll(json!([remove, colors])),
+            json!({"minecraft:custom_model_data": {"colors": packed}})
+        );
+        let old = Tag::compound([("colors", Tag::IntArray(vec![255]))]);
+        let append = json!({"colors":{"mode":"append","values":[65280]}});
+        assert_eq!(
+            horizon_world::loot::custom_model_data(Some(&old), &append, |v, _| {
+                Tag::Int(v.as_i64().unwrap_or(0) as i32)
+            }),
+            Tag::compound([("colors", Tag::List(vec![Tag::Int(255), Tag::Int(65280)]))])
+        );
     }
 
     /// `SetCustomModelDataFunction` writes the lists it names, then adds to one.

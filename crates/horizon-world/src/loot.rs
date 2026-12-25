@@ -862,6 +862,9 @@ pub fn custom_model_data(
         }
         let old = match content.get(&key.into()) {
             Some(Tag::List(values)) => values.clone(),
+            Some(Tag::ByteArray(values)) => values.iter().map(|v| Tag::Byte(*v as i8)).collect(),
+            Some(Tag::IntArray(values)) => values.iter().map(|v| Tag::Int(*v)).collect(),
+            Some(Tag::LongArray(values)) => values.iter().map(|v| Tag::Long(*v)).collect(),
             _ => Vec::new(),
         };
         let old = old
@@ -887,6 +890,11 @@ pub fn custom_model_data(
             "floats" => draw(v, true),
             "flags" => Tag::Byte(i8::from(v.as_bool().unwrap_or(false))),
             "strings" => Tag::String(v.as_str().unwrap_or_default().into()),
+            // A color is an int provider or its red, green and blue from 0 to 1.
+            _ if v.is_array() => {
+                let color = json_tag(v).and_then(|v| horizon_core::color::rgb_color_from_tag(&v));
+                Tag::Int(color.unwrap_or(0))
+            }
             _ => draw(v, false),
         });
         content.insert(key.into(), Tag::List(list));
