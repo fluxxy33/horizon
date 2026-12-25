@@ -43,7 +43,8 @@ Two more Java servers, both dev-only downloads into .local/server-bench/jars (ne
 Both run with the same heap as vanilla (`--heap`).
 
 A copy of a real world: `--world DIR` gives every run a fresh copy of the world folder DIR (it holds `level.dat`;
-the copy is deleted after the run, and the original is never touched). The copy's server settings are the
+the copy is deleted after the run, and the original is never touched). Links in the copied tree must resolve
+inside that copy; dangling or cyclic links are refused too. The copy's server settings are the
 benchmark's own: offline mode, bound to 127.0.0.1 (unless `--bots-via` is on), automatic backups off, no Discord
 webhook or other secret (only the world folder is copied, never the server's settings). `--clone-players` gives
 `Bot0..BotN-1` the saved data of the world's N most recently active players (tools/world_players.py), so the bots
@@ -748,6 +749,23 @@ def copy_world(source, target):
             subprocess.run([*clone, str(source), str(target)], check=True)
         except FileNotFoundError:
             shutil.copytree(source, target, symlinks=True)
+    # The copy operations preserve nested links. Validate in the *copied* tree: even a link to
+    # an absolute path inside the original world would otherwise let the benchmark write there.
+    # Do not descend into directory symlinks; validate each entry before walking its children.
+    root = target.resolve(strict=True)
+
+    def walk_error(error):
+        raise error
+
+    for folder, dirs, files in os.walk(root, followlinks=False, onerror=walk_error):
+        for name in dirs + files:
+            path = Path(folder) / name
+            try:
+                resolved = path.resolve(strict=True)
+            except (OSError, RuntimeError) as error:
+                raise RuntimeError(f'world copy has an unresolvable path {path.relative_to(root)}') from error
+            if not resolved.is_relative_to(root):
+                raise RuntimeError(f'world copy has a path outside the copy: {path.relative_to(root)}')
     (target / 'session.lock').unlink(missing_ok=True)
     return round(time.time() - started, 1)
 
@@ -1635,6 +1653,8 @@ def parse_args(argv=None):
         parser.error('--spread is the side of the square in blocks, 0 (off) or more')
     if args.linger < 0:
         parser.error('--linger is seconds to measure after the bots leave, 0 (off) or more')
+    if args.clone_players and not args.world:
+        parser.error('--clone-players needs --world')
     return args
 
 
@@ -1644,8 +1664,6 @@ def main():
     out = lab.LOCAL / 'server-bench'
     out.mkdir(parents=True, exist_ok=True)
     runs = []
-    if args.clone_players and not args.world:
-        parser.error('--clone-players needs --world')
     for round_ in range(args.repeat):
         for behaviour in args.behaviour.split(','):
             for bots in [int(b) for b in args.bots.split(',')]:

@@ -419,17 +419,17 @@ impl Game<'_> {
     }
 
     /// Whether the entity is a baby (`LivingEntity.isBaby`): a mob answers
-    /// from its age, negative until it grows up. A player, an armor stand
-    /// and the dragon are never babies.
+    /// from its type and its age, negative until it grows up. A content type
+    /// with `"baby": true` always is one, and a type with no baby form, such
+    /// as a frog, never is. A player, an armor stand and the dragon are never
+    /// babies.
     pub(super) fn living_baby(&self, living: LivingRef) -> Option<bool> {
         match self.native_living_read_target(living)? {
             Target::Mob(id) => Some(
                 self.mobs
                     .iter()
                     .find(|m| m.id == id && !m.removed)?
-                    .extra
-                    .age
-                    < 0,
+                    .is_baby(),
             ),
             Target::Player | Target::Guest(_) | Target::Stand(_) | Target::Dragon(_) => Some(false),
             _ => None,
@@ -610,6 +610,29 @@ pub(in crate::game) mod tests {
             ));
             assert!(game.mob(stale.entity()).is_none());
             assert_eq!(game.living_is_sleeping(stale), None);
+        });
+    }
+
+    /// `LivingEntity.isBaby` goes by the type as well as the age: a content
+    /// type with `"baby": true` is a baby at age 0, and a frog, which vanilla
+    /// never lets be one (`Frog.canBeABaby`), is an adult at a negative age.
+    #[test]
+    #[ignore = "daily"]
+    fn living_baby_goes_by_the_type_as_well_as_the_age() {
+        with_game(|game| {
+            let at = Vec3::new(5.5, 64.0, 5.5);
+            let mut always_baby = game.res.mob_types()["minecraft:creeper"].clone();
+            std::sync::Arc::make_mut(&mut always_baby).always_baby = true;
+            game.mobs.push(Mob::new(12, always_baby, at, 0.0));
+            let frog = game.res.mob_types()["minecraft:frog"].clone();
+            let mut frog = Mob::new(13, frog, at, 0.0);
+            frog.extra.age = -24000;
+            game.mobs.push(frog);
+            let baby = |id| {
+                let living = game.living(game.entity(id).unwrap()).unwrap();
+                living.baby(&*game)
+            };
+            assert_eq!((baby(12), baby(13)), (Some(true), Some(false)));
         });
     }
 

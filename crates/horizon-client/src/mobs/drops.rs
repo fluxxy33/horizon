@@ -497,7 +497,14 @@ pub fn loot_entity(m: &Mob, vehicle: Option<LootEntity>) -> LootEntity {
     e.custom_name = m.custom_name_tag();
     e.equipment = SLOTS
         .iter()
-        .filter_map(|slot| slot_item(m, slot).map(|i| (slot.to_string(), i)))
+        .filter_map(|slot| {
+            let mut stack = slot_item(m, slot)?;
+            // Item predicates read the whole stack the mob keeps.
+            if let Some(full) = stored_slot_stack(m, slot) {
+                stack.components = full.loot_components();
+            }
+            Some((slot.to_string(), stack))
+        })
         .collect();
     e
 }
@@ -1083,7 +1090,8 @@ mod death_loot_table_tests {
                 "name":"minecraft:ender_pearl","modifier":{modifier}}}]}}]}}"#
         );
         std::fs::write(dir.join("test.json"), table).unwrap();
-        std::fs::write(root.join("items.json"), "{}").unwrap();
+        let items = r#"{"minecraft:ender_pearl":{"minecraft:max_stack_size":16}}"#;
+        std::fs::write(root.join("items.json"), items).unwrap();
         let defaults = horizon_world::item_defaults::read(&root).unwrap();
         let loot = LootData::load(&root, &PackOverlay::NONE, &defaults).unwrap();
         let _ = std::fs::remove_dir_all(&root);
