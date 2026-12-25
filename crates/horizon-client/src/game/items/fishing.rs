@@ -892,16 +892,20 @@ impl Game<'_> {
             // or the level random if the table has no sequence.
             let luck = hook.luck as f32 + owner_luck;
             let table = catch_loot_table(&loot, hook.medium.as_ref());
-            let items = fishing_loot(
-                &loot,
-                table,
-                &mut self.rand_sequences,
-                &mut self.world.random,
-                self.level.seed,
-                luck,
-                biome.as_deref(),
-                hook.open_water,
-            );
+            let at = hook.position;
+            let place = self.loot_place_at([at.x, at.y, at.z], None);
+            let items = horizon_world::loot::with_native_loot_place(place, || {
+                fishing_loot(
+                    &loot,
+                    table,
+                    &mut self.rand_sequences,
+                    &mut self.world.random,
+                    self.level.seed,
+                    luck,
+                    biome.as_deref(),
+                    hook.open_water,
+                )
+            });
             // An empty stack is no item, whatever it was, but still gives its orb.
             let (mut caught, emptied): (Vec<ItemStack>, Vec<ItemStack>) = items
                 .into_iter()

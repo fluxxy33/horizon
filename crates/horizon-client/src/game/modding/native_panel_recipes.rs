@@ -1,15 +1,15 @@
 //! A mod's recipes shown in its item panel's place (`native_panel_recipes`,
 //! or `browser.set-recipes` of a WebAssembly mod, docs/modding/src/how-to/content-mods.md), laid out by the game with its own slots, arrows and
 //! buttons, paged to the panel's height, under a title and a back button.
-//! The mod hears clicks on their slots, extra wells, action buttons, the back
-//! button and page turns.
+//! The mod hears clicks on their slots, extra wells, fluid wells, action
+//! buttons, the back button and page turns.
 use super::{
     Game,
     native_hooks::{
         NativeRecipeLayout as BrowserLayout, NativeRecipeResult as BrowserResult,
         NativeRecipeView as BrowserRecipe, PanelEvent as BrowserEvent,
     },
-    native_panel::{BrowserTooltip, Layout, Owner, browser_stack, inside},
+    native_panel::{BrowserTooltip, Layout, Owner, browser_stack, inside, page_counter},
 };
 use horizon_client::{
     hud::{HudBatch, rgba},
@@ -39,7 +39,7 @@ const CHANCE_TEXT: f32 = 9.0;
 const CHANCE_STEP: f32 = 26.0;
 
 /// Recipes a page may show, slots in one, stacks a slot cycles, and tabs.
-const RECIPES: usize = 256;
+const RECIPES: usize = 4096;
 const RECIPE_SLOTS: usize = 81;
 const RESULTS: usize = 12;
 const FLUIDS: usize = 8;
@@ -161,6 +161,8 @@ enum RecipeHover<'a> {
         stack: ItemStack,
     },
     FluidWell {
+        recipe: usize,
+        slot: usize,
         fluid: mod_api::FluidStack,
     },
     ExtraWell {
@@ -393,6 +395,8 @@ impl Pages {
                         let (sx, sy) = wells.fluid_input_pos(j);
                         if inside(cursor, [x + sx, y + sy, SLOT, SLOT]) {
                             return Some(RecipeHover::FluidWell {
+                                recipe: i,
+                                slot: r.fluid_input_slot(j),
                                 fluid: well.stack.clone(),
                             });
                         }
@@ -411,6 +415,8 @@ impl Pages {
                         let (sx, sy) = wells.fluid_output_pos(j);
                         if inside(cursor, [x + sx, y + sy, SLOT, SLOT]) {
                             return Some(RecipeHover::FluidWell {
+                                recipe: i,
+                                slot: r.fluid_output_slot(j),
                                 fluid: well.stack.clone(),
                             });
                         }
@@ -551,6 +557,17 @@ impl Shown {
             || !self.fluid_outputs.is_empty()
             || !self.extra_inputs.is_empty()
             || !self.extra_outputs.is_empty()
+    }
+
+    /// Slot index of kept fluid input `j`: after kept slots, results, extra
+    /// inputs and extra outputs.
+    fn fluid_input_slot(&self, j: usize) -> usize {
+        self.slots.len() + self.extra_inputs.len() + self.extra_outputs.len() + j
+    }
+
+    /// Slot index of kept fluid output `j`: after kept fluid inputs.
+    fn fluid_output_slot(&self, j: usize) -> usize {
+        self.fluid_input_slot(self.fluid_inputs.len()) + j
     }
 
     /// The inputs' block size and grid dimensions.
@@ -698,6 +715,60 @@ use wells::{ExtraWell, ExtraWellIcon, Well};
 #[path = "native_panel_recipes/tests.rs"]
 mod tests;
 
+/// A click on a hovered recipe slot, extra well, or fluid well.
+fn recipe_hover_click(hover: RecipeHover<'_>, right: bool) -> Option<BrowserEvent> {
+    match hover {
+        RecipeHover::Slot {
+            recipe, slot, sent, ..
+        } => Some(BrowserEvent::SlotClicked {
+            recipe: recipe as u32,
+            slot: slot as u32,
+            stack: Some(sent),
+            right,
+        }),
+        RecipeHover::ExtraWell { recipe, slot, well } if well.clickable() => {
+            Some(BrowserEvent::SlotClicked {
+                recipe: recipe as u32,
+                slot: slot as u32,
+                stack: well.click_stack(),
+                right,
+            })
+        }
+        RecipeHover::FluidWell { recipe, slot, .. } => Some(BrowserEvent::SlotClicked {
+            recipe: recipe as u32,
+            slot: slot as u32,
+            stack: None,
+            right,
+        }),
+        RecipeHover::ExtraWell { .. } => None,
+    }
+}
+
+/// The fluid a hovered well shows, with its recipe and slot index.
+fn recipe_hover_fluid(hover: &RecipeHover<'_>) -> Option<(u32, u32, mod_api::FluidStack)> {
+    match hover {
+        RecipeHover::FluidWell {
+            recipe,
+            slot,
+            fluid,
+        } => Some((*recipe as u32, *slot as u32, fluid.clone())),
+        RecipeHover::ExtraWell { recipe, slot, well } => well
+            .pointed_fluid()
+            .map(|fluid| (*recipe as u32, *slot as u32, fluid)),
+        RecipeHover::Slot { .. } => None,
+    }
+}
+
+/// The item a hovered recipe slot or extra well shows, as the mod sent it
+/// and as a stack, for `PanelEvent::Key`.
+fn recipe_hover_stack(hover: &RecipeHover<'_>) -> Option<(BrowserStack, ItemStack)> {
+    match hover {
+        RecipeHover::Slot { sent, stack, .. } => Some((sent.clone(), stack.clone())),
+        RecipeHover::ExtraWell { well, .. } => well.pointed_stack(),
+        RecipeHover::FluidWell { .. } => None,
+    }
+}
+
 /// A chance as the panel writes it: a whole percent as "25%", else "12.5%".
 fn chance_text(chance: f32) -> String {
     if (chance - chance.round()).abs() < 0.05 {
@@ -796,11 +867,16 @@ impl Game<'_> {
         layout: &Layout,
     ) -> Option<(BrowserStack, ItemStack)> {
         let pages = self.panel.recipes.as_ref()?;
-        match pages.hover_at(layout, self.cursor.input())? {
-            RecipeHover::Slot { sent, stack, .. } => Some((sent, stack)),
-            RecipeHover::ExtraWell { well, .. } => well.pointed_stack(),
-            RecipeHover::FluidWell { .. } => None,
-        }
+        recipe_hover_stack(&pages.hover_at(layout, self.cursor.input())?)
+    }
+    /// The fluid well under the pointer on the recipe panel (plain fluid well
+    /// or `WellIcon::Fluid` extra well), for `PanelEvent::KeyOverFluid`.
+    pub(super) fn recipe_pointed_fluid(
+        &self,
+        layout: &Layout,
+    ) -> Option<(u32, u32, mod_api::FluidStack)> {
+        let pages = self.panel.recipes.as_ref()?;
+        recipe_hover_fluid(&pages.hover_at(layout, self.cursor.input())?)
     }
     /// The tooltip for whatever the pointer is hovering on the recipe panel.
     pub(super) fn recipe_panel_tooltip(&self, layout: &Layout) -> Option<BrowserTooltip> {
@@ -810,7 +886,7 @@ impl Game<'_> {
         let pages = self.panel.recipes.as_ref()?;
         match pages.hover_at(layout, self.cursor.pixel())? {
             RecipeHover::Slot { stack, .. } => Some(BrowserTooltip::Stack(stack)),
-            RecipeHover::FluidWell { fluid } => Some(BrowserTooltip::Fluid(fluid)),
+            RecipeHover::FluidWell { fluid, .. } => Some(BrowserTooltip::Fluid(fluid)),
             RecipeHover::ExtraWell { well, .. } => well.tooltip_value(),
         }
     }
@@ -910,7 +986,9 @@ impl Game<'_> {
                 );
                 horizon_client::widgets::record(label, [x, y, 12.0, 17.0], true);
             }
-            let text = format!("{}/{pages_n}", page + 1);
+            let text = page_counter(page, pages_n, layout.width() - 24.0, |text| {
+                HudBatch::text_width(atlas, text)
+            });
             let w = HudBatch::text_width(atlas, &text);
             let x = (layout.grid.0 + (layout.width() - w) / 2.0).floor();
             batch.text(atlas, &text, x, layout.arrows_y + 5.0, u32::MAX, true);
@@ -1163,8 +1241,9 @@ impl Game<'_> {
         }
     }
 
-    /// A fluid's well, no clicks: its slot, the sprite or colour in it and
-    /// its amount under it.
+    /// A fluid's well: its slot, the sprite or colour in it and its amount
+    /// under it. The slot square takes clicks and keys, so it is a focus
+    /// target; the labelled widget stays the whole well, amount included.
     fn draw_fluid_well(&self, batch: &mut HudBatch, well: &Well, x: f32, y: f32) {
         let atlas = &self.gui.atlas;
         batch.sprite(atlas, "gui/sprites/container/slot", x, y);
@@ -1188,6 +1267,7 @@ impl Game<'_> {
             false,
             horizon_client::widgets::Kind::Button,
         );
+        horizon_client::widgets::target([x, y, SLOT, SLOT]);
     }
 
     /// A generic extra well: its slot, icon (item, fluid, or sprite/tint),
@@ -1311,6 +1391,27 @@ impl Game<'_> {
         }
     }
 
+    /// A press on a page arrow: turns the page and gives the event the
+    /// handler sends for it, `PanelEvent::Page` with the first recipe
+    /// index of the page turned to, none elsewhere.
+    fn page_press(pages: &mut Pages, layout: &Layout, cursor: (f32, f32)) -> Option<BrowserEvent> {
+        let cached = pages.cached(layout);
+        let pages_n = cached.slices.len();
+        let page = pages.page.min(pages_n - 1);
+        let [back_arrow, forward] = layout.arrows();
+        let to = if page > 0 && inside(cursor, [back_arrow.0, back_arrow.1, 12.0, 17.0]) {
+            page - 1
+        } else if page + 1 < pages_n && inside(cursor, [forward.0, forward.1, 12.0, 17.0]) {
+            page + 1
+        } else {
+            return None;
+        };
+        let first_recipe = cached.slices[to].start as u32;
+        drop(cached);
+        pages.page = to;
+        Some(BrowserEvent::Page(first_recipe))
+    }
+
     /// A press on the recipes: true when it hit one of their parts.
     pub(super) fn browser_recipes_press(
         &mut self,
@@ -1332,28 +1433,15 @@ impl Game<'_> {
                 .play("minecraft:ui.button.click", None, 0.25, 1.0);
             return true;
         }
-        let (pages_n, page, turn_target) = {
-            let cached = pages.cached(layout);
-            let pages_n = cached.slices.len();
-            let page = pages.page.min(pages_n - 1);
-            let [back_arrow, forward] = layout.arrows();
-            let turn = if page > 0 && inside(cursor, [back_arrow.0, back_arrow.1, 12.0, 17.0]) {
-                Some((page - 1, cached.slices[page - 1].start as u32))
-            } else if page + 1 < pages_n && inside(cursor, [forward.0, forward.1, 12.0, 17.0]) {
-                Some((page + 1, cached.slices[page + 1].start as u32))
-            } else {
-                None
-            };
-            (pages_n, page, turn)
-        };
-        let _ = (pages_n, page);
-        if let Some((to, first_recipe)) = turn_target {
-            if let Some(p) = self.panel.recipes.as_mut() {
-                p.page = to;
-            }
+        let page_event = self
+            .panel
+            .recipes
+            .as_mut()
+            .and_then(|pages| Self::page_press(pages, layout, cursor));
+        if let Some(event) = page_event {
             self.audio
                 .play("minecraft:ui.button.click", None, 0.25, 1.0);
-            self.panel_event(owner, BrowserEvent::Page(first_recipe));
+            self.panel_event(owner, event);
             return true;
         }
         if let Some((tab, _, _)) = self.recipe_tab_hovered(layout) {
@@ -1368,29 +1456,9 @@ impl Game<'_> {
             self.panel_event(owner, BrowserEvent::Back);
             return true;
         }
-        let slot_click =
-            self.panel
-                .recipes
-                .as_ref()
-                .and_then(|pages| match pages.hover_at(layout, cursor)? {
-                    RecipeHover::Slot {
-                        recipe, slot, sent, ..
-                    } => Some(BrowserEvent::SlotClicked {
-                        recipe: recipe as u32,
-                        slot: slot as u32,
-                        stack: Some(sent),
-                        right,
-                    }),
-                    RecipeHover::ExtraWell { recipe, slot, well } if well.clickable() => {
-                        Some(BrowserEvent::SlotClicked {
-                            recipe: recipe as u32,
-                            slot: slot as u32,
-                            stack: well.click_stack(),
-                            right,
-                        })
-                    }
-                    RecipeHover::FluidWell { .. } | RecipeHover::ExtraWell { .. } => None,
-                });
+        let slot_click = self.panel.recipes.as_ref().and_then(|pages| {
+            recipe_hover_click(pages.hover_at(layout, cursor)?, right)
+        });
         if let Some(event) = slot_click {
             self.panel_event(owner, event);
             return true;

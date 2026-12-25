@@ -952,7 +952,10 @@ impl PlayerMotion {
         present: bool,
     ) -> Result<()> {
         self.set_modifier_unclamped(attribute, id, amount, operation, present)?;
-        if attribute == "minecraft:max_health" {
+        if matches!(
+            attribute,
+            "minecraft:max_health" | "minecraft:max_absorption"
+        ) {
             self.clamp_health_to_max()?;
         }
         Ok(())
@@ -977,13 +980,18 @@ impl PlayerMotion {
             present,
         )
     }
-    /// `LivingEntity.onAttributeUpdated` for `max_health`: a health above the
-    /// new maximum drops to it (#8573: health_boost ending at 24/24 leaves 20).
+    /// `LivingEntity.onAttributeUpdated`: a health above the new `max_health`
+    /// drops to it (#8573: health_boost ending at 24/24 leaves 20), and golden
+    /// hearts above the new `max_absorption` drop to that. Without anything
+    /// that raises it that maximum is 0, so Absorption takes its hearts along.
     pub fn clamp_health_to_max(&mut self) -> Result<()> {
         let max = self.attribute("minecraft:max_health")? as f32;
-        let health = self.health.health();
-        if health > max {
+        if self.health.health() > max {
             self.set_health(max, false)?;
+        }
+        let max = self.attribute("minecraft:max_absorption")? as f32;
+        if self.health.absorption() > max {
+            self.set_health(max, true)?;
         }
         Ok(())
     }
@@ -2996,12 +3004,13 @@ impl MotionWorld<'_, '_, '_> {
         self.player.velocity = fall_flying_movement(v, self.player.pitch, self.player.yaw, gravity);
         let movement = self.player.velocity;
         self.move_self(gate, movement)?;
-        // LivingEntity.handleFallFlyingCollisions: the fall-damage sound plays
-        // on both sides (a glider's own travel is client-side, and the sound
-        // must reach its own ears, #8906), only the server hurts, and it
-        // compares the horizontal speed before `updateFallFlyingMovement`
-        // with the delta `Entity.move` leaves (the collided axes zeroed).
-        if self.player.collision.horizontal {
+        // LivingEntity.travelFallFlying only calls handleFallFlyingCollisions
+        // when `!this.level().isClientSide()`. On the server it compares the
+        // horizontal speed before `updateFallFlyingMovement` with the delta
+        // `Entity.move` leaves (the collided axes zeroed), plays
+        // `getFallDamageSound((int) dmg)` (which `Player.playSound` broadcasts
+        // excluding the glider), and deals `fly_into_wall` damage.
+        if !self.player.client_side && self.player.collision.horizontal {
             let v = self.player.velocity;
             let after_h = (v.x * v.x + v.z * v.z).sqrt();
             let dmg = fly_into_wall_damage(move_h, after_h);
@@ -3021,31 +3030,28 @@ impl MotionWorld<'_, '_, '_> {
                         volume: 1.0,
                         pitch: 1.0,
                     }));
-                // Only the server hurts; the sound is shared.
-                if !self.player.client_side {
-                    let id = self
-                        .resources
-                        .health
-                        .damage
-                        .id("minecraft:fly_into_wall")
-                        .ok_or("missing fly_into_wall damage type")?;
-                    let rules = self.scene.health_rules;
-                    self.player.hurt(
-                        &mut crate::health::DamageLevel::of(
-                            self.scene,
-                            self.assets.registry,
-                            self.tag_items,
-                            self.block_registries,
-                            self.damage_hooks,
-                        ),
-                        self.health,
-                        rules,
-                        id,
-                        dmg,
-                    )?;
-                    if self.player.server_copy {
-                        self.player.wall_hit_events = Some(first..self.player.events.len());
-                    }
+                let id = self
+                    .resources
+                    .health
+                    .damage
+                    .id("minecraft:fly_into_wall")
+                    .ok_or("missing fly_into_wall damage type")?;
+                let rules = self.scene.health_rules;
+                self.player.hurt(
+                    &mut crate::health::DamageLevel::of(
+                        self.scene,
+                        self.assets.registry,
+                        self.tag_items,
+                        self.block_registries,
+                        self.damage_hooks,
+                    ),
+                    self.health,
+                    rules,
+                    id,
+                    dmg,
+                )?;
+                if self.player.server_copy {
+                    self.player.wall_hit_events = Some(first..self.player.events.len());
                 }
             }
         }

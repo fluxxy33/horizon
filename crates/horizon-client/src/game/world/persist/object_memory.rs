@@ -758,23 +758,40 @@ impl Game<'_> {
         };
         let name = entity_nbt::kind(&tag)?;
         passenger_graph::take_passengers(&mut tag);
+        // The load of a mod's entity refuses the whole tree over a mob among its `Passengers`. One without a row is
+        // kept as its saved record: whoever rides it there is not in the level, and stays in both lists.
+        let mobs_apart = self.general_row(root).is_some();
+        let record = (!mobs_apart && crate::game::general::quarantined_kind(&name))
+            .then(|| self.persist.raw.get(&root)?.get("Passengers"))
+            .flatten();
+        let kept = match record {
+            Some(Tag::List(riders)) => riders.clone(),
+            _ => Vec::new(),
+        };
+        if mobs_apart {
+            passenger_graph::take_riders(&mut tag, entity_nbt::MOB_PASSENGERS);
+        }
         write_attachments(&mut tag, root, &self.entity_attachments);
-        let mut tags = Vec::new();
+        let (mut riders, mut mobs) = (Vec::new(), Vec::new());
         let mut passengers = Vec::new();
         for slot in self.ordered_passenger_slots(root) {
-            match slot {
+            let (rider, tree) = match slot {
                 PassengerSlot::Live(id) => {
-                    let (tag, state) = self.take_vehicle_tree_transfer(id)?;
-                    tags.push(tag);
-                    passengers.push(Some(state));
+                    let (tag, tree) = self.take_vehicle_tree_transfer(id)?;
+                    (tag, Some(tree))
                 }
-                PassengerSlot::Saved(tag) => {
-                    tags.push(tag);
-                    passengers.push(None);
-                }
-            }
+                PassengerSlot::Saved(tag) => (tag, None),
+            };
+            let kind = entity_nbt::kind(&rider);
+            let mob =
+                mobs_apart && kind.is_some_and(|kind| self.res.mob_types().contains_key(&kind));
+            if mob { &mut mobs } else { &mut riders }.push(rider);
+            passengers.push(TransferredPassenger { mob, tree });
         }
-        add_passengers(&mut tag, tags);
+        let own = kept.len();
+        add_passengers(&mut tag, kept);
+        add_passengers(&mut tag, riders);
+        add_riders(&mut tag, entity_nbt::MOB_PASSENGERS, mobs);
         Some((
             tag,
             TransferredVehicleTree {
@@ -782,6 +799,7 @@ impl Game<'_> {
                 kind,
                 name,
                 state: self.take_transferred_entity_state(root),
+                kept: own,
                 passengers,
             },
         ))
@@ -798,24 +816,36 @@ impl Game<'_> {
             );
             return None;
         }
-        let tags = match passenger_graph::take_passengers(&mut tag) {
+        let mob_count = tree.passengers.iter().filter(|p| p.mob).count();
+        let mut take = |key| match passenger_graph::take_riders(&mut tag, key) {
             Some(Tag::List(tags)) => tags,
             _ => Vec::new(),
         };
-        if tags.len() != tree.passengers.len() {
+        let mut riders = take("Passengers");
+        // Without one, whatever stands there stays in the tag.
+        let mobs = match mob_count {
+            0 => Vec::new(),
+            _ => take(entity_nbt::MOB_PASSENGERS),
+        };
+        if (riders.len() + mob_count, mobs.len())
+            != (tree.kept + tree.passengers.len(), mob_count)
+        {
             log::warn!(
                 "Horizon: transferred vehicle topology does not match its captured object state"
             );
             return None;
         }
-        let passengers = tags
-            .into_iter()
-            .zip(tree.passengers)
-            .map(|(tag, child)| match child {
-                Some(child) => self
-                    .prepare_vehicle_transfer(tag, child)
-                    .map(PreparedVehiclePassenger::Object),
-                None => Some(PreparedVehiclePassenger::Saved(tag)),
+        add_passengers(&mut tag, riders.drain(..tree.kept).collect());
+        let (mut riders, mut mobs) = (riders.into_iter(), mobs.into_iter());
+        let passengers = (tree.passengers.into_iter())
+            .map(|TransferredPassenger { mob, tree }| {
+                let tag = if mob { &mut mobs } else { &mut riders }.next()?;
+                match tree {
+                    Some(tree) => self
+                        .prepare_vehicle_transfer(tag, tree)
+                        .map(PreparedVehiclePassenger::Object),
+                    None => Some(PreparedVehiclePassenger::Saved(tag)),
+                }
             })
             .collect::<Option<Vec<_>>>()?;
         Some(PreparedVehicleTransfer {

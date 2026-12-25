@@ -1,5 +1,8 @@
 use super::*;
 
+/// `Tooltip.MAX_WIDTH`.
+const MAX_WIDTH: f32 = 170.0;
+
 impl Game<'_> {
     /// `getEmptyBundleDescriptionTextHeight`'s lines: the empty bundle's description wrapped at
     /// the grid's width in this font.
@@ -81,6 +84,24 @@ impl Game<'_> {
     ) {
         self.draw_stack_tooltip_with(batch, stack, false, x, y, Vec::new());
     }
+    /// [`Self::draw_stack_tooltip`] with its lines whole: a trade offer's stack and a text
+    /// component's item draw theirs without `Tooltip.createForItem`
+    /// (`GuiGraphicsExtractor.setTooltipForNextFrame(Font, ItemStack, int, int)`).
+    pub(in crate::game) fn draw_unsplit_stack_tooltip(
+        &mut self,
+        batch: &mut HudBatch,
+        stack: &ItemStack,
+        x: f32,
+        y: f32,
+    ) {
+        let lines = self.stack_tooltip_lines(stack, false, false);
+        if lines.is_empty()
+            && !horizon_client::item_tooltip::tooltip_display(stack).name_visible(false)
+        {
+            return;
+        }
+        self.draw_item_tooltip(batch, stack, lines, (x, y), false);
+    }
     /// [`Self::draw_stack_tooltip`] with `TooltipFlag.isCreative` set when
     /// `creative` (a creative tab's own slot), and `after_name` inserted from
     /// line 1, as the creative screen adds its tab names.
@@ -101,6 +122,19 @@ impl Game<'_> {
         }
         let after_name_index = lines.len().min(1);
         lines.splice(after_name_index..after_name_index, after_name);
+        self.draw_item_tooltip(batch, stack, lines, (x, y), true);
+    }
+    /// A tooltip of `lines` with `stack`'s images and style. `split` is
+    /// `Tooltip.createForItem`: long lines wrap unless the stack's `split_lines` is false.
+    pub(in crate::game) fn draw_item_tooltip(
+        &mut self,
+        batch: &mut HudBatch,
+        stack: &ItemStack,
+        lines: Vec<(horizon_client::text::Text, u32)>,
+        (x, y): (f32, f32),
+        split: bool,
+    ) {
+        let split = split && horizon_client::item_tooltip::tooltip_display(stack).split_lines();
         let mut component = None;
         self.native_tooltip_component(stack, &mut component);
         let images: Vec<TooltipImage> = tooltip_component_size(component)
@@ -112,8 +146,8 @@ impl Game<'_> {
             })
             .into_iter()
             .collect();
-        let Some(elements) =
-            self.gather_tooltip_components(stack, lines, images, (batch.width, batch.height))
+        let Some((elements, title_lines)) =
+            self.gather_tooltip(stack, lines, images, (batch.width, batch.height), split)
         else {
             return;
         };
@@ -142,7 +176,7 @@ impl Game<'_> {
                 Element::Image(i) => i.size,
             })
             .collect();
-        let (size, offsets) = layout(&sizes, true);
+        let (size, offsets) = layout(&sizes, title_lines);
         let (w, h) = (size[0].ceil(), size[1].ceil());
         let (x, y) = tooltip_position(at, screen, (w, h));
         self.tooltip_box(batch, Some(stack), x, y, w, h);
@@ -216,8 +250,22 @@ impl Game<'_> {
         stack: &ItemStack,
         lines: Vec<(horizon_client::text::Text, u32)>,
         images: Vec<TooltipImage>,
-        (width, height): (f32, f32),
+        screen: (f32, f32),
     ) -> Option<Vec<Element>> {
+        self.gather_tooltip(stack, lines, images, screen, false)
+            .map(|(elements, _)| elements)
+    }
+    /// [`Self::gather_tooltip_components`] and how many elements end with the title, its first
+    /// text (`Tooltip.linesBeforeExtraSpace`). With `split` a line wraps at vanilla's width where no
+    /// mod set one (`Tooltip.toCharSequence`).
+    pub(super) fn gather_tooltip(
+        &self,
+        stack: &ItemStack,
+        lines: Vec<(horizon_client::text::Text, u32)>,
+        images: Vec<TooltipImage>,
+        (width, height): (f32, f32),
+        split: bool,
+    ) -> Option<(Vec<Element>, usize)> {
         let mut elements: Vec<TooltipElement> = lines
             .into_iter()
             .map(|(text, color)| {
@@ -261,20 +309,27 @@ impl Game<'_> {
             return None;
         }
         let font = &self.gui.atlas.font;
+        let split_width = if max_width < 0 {
+            split.then_some(MAX_WIDTH)
+        } else {
+            Some(max_width as f32)
+        };
         let mut result = Vec::new();
+        let mut title_lines = None;
         for element in elements {
             match element {
                 TooltipElement::Text(text, color) => {
-                    let text = text.try_into_engine(&()).ok()?;
-                    if max_width < 0 {
-                        result.push(Element::Text(text.resolve_legacy(), color));
-                    } else {
+                    let text = text.try_into_engine(&()).ok()?.resolve_legacy();
+                    if let Some(split_width) = split_width {
                         result.extend(
-                            font.split(&text.resolve_legacy(), max_width as f32)
+                            font.split(&text, split_width)
                                 .into_iter()
                                 .map(|line| Element::Text(line, color)),
                         );
+                    } else {
+                        result.push(Element::Text(text, color));
                     }
+                    title_lines.get_or_insert(result.len());
                 }
                 TooltipElement::Image(image) => {
                     if let Some(size) = tooltip_component_size(Some(image.size)) {
@@ -283,7 +338,7 @@ impl Game<'_> {
                 }
             }
         }
-        Some(result)
+        Some((result, title_lines.unwrap_or(1)))
     }
 
     /// The plain lines of `stack`'s normal creative tooltip, mod edits
@@ -340,12 +395,11 @@ fn passes<T>(
     }
 }
 
-fn layout(sizes: &[[f32; 2]], extra_space: bool) -> ([f32; 2], Vec<f32>) {
-    let mut height = if extra_space && sizes.len() > 1 {
-        0.0
-    } else {
-        -2.0
-    };
+/// `GuiGraphicsExtractor.tooltip`: the box's size and each element's top, with 2 more pixels
+/// after the first `title_lines` when something follows them.
+fn layout(sizes: &[[f32; 2]], title_lines: usize) -> ([f32; 2], Vec<f32>) {
+    let extra_space = title_lines > 0 && title_lines < sizes.len();
+    let mut height = if extra_space { 0.0 } else { -2.0 };
     let mut width = 0.0_f32;
     let mut top = 0.0;
     let mut offsets = Vec::new();
@@ -353,7 +407,8 @@ fn layout(sizes: &[[f32; 2]], extra_space: bool) -> ([f32; 2], Vec<f32>) {
         offsets.push(top);
         width = width.max(size[0]);
         height += size[1];
-        top += size[1] + if index == 0 && extra_space { 2.0 } else { 0.0 };
+        let gap = extra_space && index + 1 == title_lines;
+        top += size[1] + if gap { 2.0 } else { 0.0 };
     }
     ([width, height], offsets)
 }
@@ -458,14 +513,28 @@ mod tests {
     fn mixed_box_measurements() {
         let sizes = [[70.0, 10.0], [12.0, 16.0], [30.0, 10.0], [40.0, 10.0]];
         assert_eq!(
-            layout(&sizes, true),
+            layout(&sizes, 1),
             ([70.0, 46.0], vec![0.0, 12.0, 28.0, 38.0])
         );
         assert_eq!(
-            layout(&sizes, false),
+            layout(&sizes, 0),
             ([70.0, 44.0], vec![0.0, 10.0, 26.0, 36.0])
         );
-        assert_eq!(layout(&sizes[..1], true).0, [70.0, 8.0]);
+        assert_eq!(layout(&sizes[..1], 1).0, [70.0, 8.0]);
+    }
+
+    #[test]
+    fn the_gap_follows_every_line_of_a_wrapped_title() {
+        let sizes = [[70.0, 10.0]; 4];
+        assert_eq!(
+            layout(&sizes, 3),
+            ([70.0, 40.0], vec![0.0, 10.0, 20.0, 32.0])
+        );
+        // A title alone has no gap, however many lines it takes.
+        assert_eq!(
+            layout(&sizes, 4),
+            ([70.0, 38.0], vec![0.0, 10.0, 20.0, 30.0])
+        );
     }
 }
 
@@ -537,6 +606,10 @@ pub(super) fn draw_tooltip_box(
 #[cfg(test)]
 #[path = "tooltip_bundle_tests.rs"]
 mod bundle_tests;
+
+#[cfg(test)]
+#[path = "tooltip_wrap_tests.rs"]
+mod wrap_tests;
 
 #[cfg(test)]
 #[path = "tooltip_event_tests.rs"]

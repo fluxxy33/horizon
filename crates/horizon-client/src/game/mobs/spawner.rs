@@ -420,10 +420,7 @@ impl Game<'_> {
             if !game.saved_vehicle_accepts(tag) {
                 return false;
             }
-            let Some(Tag::List(list)) = tag.get("Passengers") else {
-                return false;
-            };
-            list.iter()
+            horizon_client::entity_nbt::riders(tag)
                 .filter(|p| game.passenger_creatable(p))
                 .any(|p| walk(game, p, repeated))
         }
@@ -902,6 +899,27 @@ mod tests {
             panic!("missing spawner");
         };
         assert_eq!(s.spawn_delay, 37, "{entity}");
+    }
+
+    /// The mobs on a mod's entity count as well.
+    #[test]
+    #[ignore = "daily"]
+    fn a_spawner_does_not_spawn_a_tree_with_a_live_uuid() {
+        crate::game::general::save_load_tests::with_types(|game| {
+            spawner_world(game);
+            game.summon_with_nbt("minecraft:pig", [6.5, 64.0, 12.5], "{UUID:[I;4,4,4,9]}")
+                .unwrap();
+            for (rider, carts) in [(9, 0), (8, 1)] {
+                let robot = format!(
+                    "{{id:\"mymod:robot\",UUID:[I;5,5,5,5],Motion:[0d,0d,0d],PayloadVersion:3s,\
+                     Payload:[B;],HorizonMobPassengers:[{{id:\"minecraft:pig\",UUID:[I;4,4,4,{rider}]}}]}}"
+                );
+                let cart = format!("{{id:\"minecraft:minecart\",Passengers:[{robot}]}}");
+                spawn_block(game, &cart, 1, 1);
+                assert_eq!(game.carts.len(), carts, "a pig with the UUID {rider}");
+                assert_eq!(game.mobs.len(), 1 + carts);
+            }
+        });
     }
 
     #[test]

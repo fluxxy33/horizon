@@ -1,0 +1,14 @@
+horizon-client game::nether_portal::mob_rider_tests::a_mob_beside_a_missing_mods_entity_stays_through_a_portal lib daily resources
+horizon-client game::nether_portal::mob_rider_tests::a_mob_in_the_record_of_a_missing_mods_entity_stays_there_through_a_portal lib daily resources
+horizon-client game::nether_portal::mob_rider_tests::a_mob_on_a_mods_entity_lands_after_a_stop_on_the_way lib daily resources
+horizon-client game::nether_portal::mob_rider_tests::whoever_rides_a_mods_entity_keeps_their_own_things_through_a_portal lib daily resources
+horizon-client game::save_together::mob_riders::a_mob_and_the_mods_entity_it_rides_stop_waiting_once_written lib daily resources
+horizon-client game::save_together::mob_riders::a_mob_on_a_mods_entity_that_is_not_loaded_is_loaded_without_it lib daily resources
+horizon-client game::save_together::mob_riders::a_mob_that_boarded_a_mods_entity_goes_to_its_record lib daily resources
+horizon-client game::save_together::mob_riders::a_mob_that_boarded_a_mods_entity_is_there_after_a_kill lib daily resources
+horizon-client game::save_together::mob_riders::a_mob_unloads_with_the_mods_entity_it_rides_wherever_it_is_itself lib daily resources
+horizon-client game::save_together::mob_riders::a_summon_with_a_live_uuid_on_a_mods_entity_is_refused_whole lib daily resources
+horizon-client game::save_together::mob_riders::mobs_summoned_on_a_mods_entity_stand_where_it_does_and_are_not_finalized lib daily resources
+horizon-client game::save_together::mob_riders::no_monster_is_summoned_on_a_mods_entity_in_peaceful lib daily resources
+horizon-client game::save_together::mob_riders::riders_of_a_mods_entity_that_is_not_loaded_in_a_cart_stay_in_the_carts_record lib daily resources
+horizon-client game::spawner::tests::a_spawner_does_not_spawn_a_tree_with_a_live_uuid lib daily resources
