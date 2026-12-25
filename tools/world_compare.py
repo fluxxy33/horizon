@@ -231,8 +231,13 @@ def structure_starts(chunk):
     return {(n, s.get('ChunkX'), s.get('ChunkZ')) for n, s in starts.items() if isinstance(s, dict) and s.get('id') != 'INVALID'}
 
 
+def chunk_status(chunk):
+    """26.4 renamed Status to status; prefer the current key when both are present."""
+    return chunk.get('status', chunk.get('Status'))
+
+
 def full_pairs(a, b):
-    return [k for k in sorted(set(a) & set(b)) if a[k].get('Status') == 'minecraft:full' == b[k].get('Status')]
+    return [k for k in sorted(set(a) & set(b)) if chunk_status(a[k]) == 'minecraft:full' == chunk_status(b[k])]
 
 
 def overlap(a, b):
@@ -262,7 +267,7 @@ def share(v):
 def compare_biomes(a, b):
     chunks = same = cells = wrong = mixed = 0
     for key in sorted(set(a) & set(b)):
-        if a[key].get('Status') in NO_BIOMES or b[key].get('Status') in NO_BIOMES:
+        if chunk_status(a[key]) in NO_BIOMES or chunk_status(b[key]) in NO_BIOMES:
             continue
         ba, bb = biomes(a[key]), biomes(b[key])
         if not ba or not bb:

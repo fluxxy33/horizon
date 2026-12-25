@@ -512,6 +512,42 @@ pub(super) fn streaming(save: Arc<SaveDir>) -> crate::streaming::Streaming {
     streaming
 }
 
+/// The chunks a pregeneration is past reach the generator of a saved world.
+#[test]
+fn a_saved_world_forgets_the_starts_its_generator_keeps() {
+    struct Starts(Mutex<HashSet<(i32, i32)>>);
+    impl ChunkGenerator for Starts {
+        type Worker = ();
+        fn worker(&self) {}
+        fn proto(&self, _: &mut (), x: i32, z: i32) -> crate::streaming::Proto {
+            Box::new((x, z))
+        }
+        fn finish(&self, _: crate::streaming::Proto) -> Chunk {
+            Chunk::empty(0, 0)
+        }
+        fn forget_starts_of(&self, which: &dyn Fn(i32, i32) -> bool) {
+            self.0.lock().unwrap().retain(|&(x, z)| !which(x, z));
+        }
+    }
+    let root = tempfile::tempdir().unwrap();
+    let generator = Persistent {
+        inner: Arc::new(Starts(Mutex::new(HashSet::from([(1, 2), (3, 4)])))),
+        save: Arc::new(SaveDir::new(
+            root.path().join("world"),
+            LevelShape::OVERWORLD,
+        )),
+        registry: Arc::new(crate::assets::Assets {
+            registry: registry(),
+            properties: tables().heightmaps,
+            material_states: [BlockStateId(0); 6],
+            blocks_fluid_flow: Default::default(),
+        }),
+        biomes: biomes().clone(),
+    };
+    generator.forget_starts_of(&|x, _| x == 1);
+    assert_eq!(*generator.inner.0.lock().unwrap(), HashSet::from([(3, 4)]));
+}
+
 #[test]
 fn synchronous_forceload_generates_after_a_native_read_error() {
     use crate::world::World;
