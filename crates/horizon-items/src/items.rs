@@ -3499,11 +3499,21 @@ impl<R: RandomSource> LootContext<'_, R> {
                 "minecraft:set_banner_pattern" => {
                     let layers = horizon_client_core::scoreboard::json_to_tag(&f["patterns"]);
                     let layers = crate::banner_layer::layers_from_nbt(Some(&layers));
+                    let id = "minecraft:banner_patterns";
+                    let default = self.items.component_defaults.get(&*stack.item);
+                    let default = default.is_some_and(|p| p.contains_key(&id.into()));
                     let data = stack.data_mut();
+                    data.unfold_ominous_banner();
                     if f["append"].as_bool() != Some(true) {
                         data.banner_patterns.clear();
                     }
                     data.banner_patterns.extend(layers);
+                    // The new value replaces an earlier removal; no layers are still
+                    // a component on an item that has none of its own.
+                    data.set_other("!minecraft:banner_patterns", None);
+                    let explicit = data.banner_patterns.is_empty() && !default;
+                    let empty = horizon_core::nbt::Tag::List(Vec::new());
+                    data.set_other(id, explicit.then_some(empty));
                     stack.tidy();
                 }
                 // CopyNameFunction: the source Nameable's custom name
@@ -6882,6 +6892,55 @@ mod tests {
         );
     }
 
+    /// `SetBannerPatternFunction` over an ominous banner, a removed component
+    /// and an item with no layers of its own.
+    #[test]
+    fn set_banner_pattern_writes_only_the_new_layers() {
+        use horizon_core::nbt::Tag;
+        let mut items = Items::for_tests(HashMap::new());
+        let Tag::Compound(prototype) =
+            horizon_client_core::scoreboard::json_to_tag(&json!({"minecraft:banner_patterns":[]}))
+        else {
+            unreachable!()
+        };
+        items.component_defaults = Arc::new(HashMap::from([(
+            "minecraft:white_banner".to_owned(),
+            prototype,
+        )]));
+        let props = horizon_world::chunk::BlockProperties::new();
+        let roll = |item: &str, first: Value, patterns: Value| {
+            let table = json!({"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":item,
+                "modifier":[
+                    {"type":"minecraft:set_components","components":first},
+                    {"type":"minecraft:set_banner_pattern","append":false,"patterns":patterns}]}]}]});
+            let drops = ctx(&items, None, &props, "").evaluate(&table, &mut LegacyRandom::new(1));
+            let saved = crate::item_data::encode_components(&drops[0]).expect("components");
+            horizon_client_core::scoreboard::tag_to_json(&saved)
+        };
+        let cross = json!([{"pattern":"minecraft:cross","color":"red"}]);
+        let layers: Vec<Value> = crate::item_data::OMINOUS_LAYERS
+            .iter()
+            .map(|(pattern, color)| json!({"pattern":format!("minecraft:{pattern}"),"color":color}))
+            .collect();
+        let name = json!({"translate":"block.minecraft.ominous_banner"});
+        let ominous = roll(
+            "minecraft:white_banner",
+            json!({"minecraft:banner_patterns":layers,"minecraft:item_name":name}),
+            cross.clone(),
+        );
+        assert_eq!(ominous["minecraft:banner_patterns"], cross);
+        assert_eq!(ominous["minecraft:item_name"], name);
+        let removed = json!({"!minecraft:banner_patterns":{}});
+        assert_eq!(
+            roll("minecraft:white_banner", removed, cross.clone()),
+            json!({"minecraft:banner_patterns": cross})
+        );
+        assert_eq!(
+            roll("minecraft:stone", json!({}), json!([])),
+            json!({"minecraft:banner_patterns": []})
+        );
+    }
+
     /// `SetBannerPatternFunction` sets the layers, then adds one.
     #[test]
     fn set_banner_pattern_dresses_the_rolled_banner() {
@@ -6889,6 +6948,8 @@ mod tests {
         let props = horizon_world::chunk::BlockProperties::new();
         let table = json!({"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:white_banner",
             "modifier":[
+                {"type":"minecraft:set_banner_pattern","append":false,
+                 "patterns":[{"pattern":"minecraft:circle","color":"blue"}]},
                 {"type":"minecraft:set_banner_pattern","append":false,
                  "patterns":[{"pattern":"minecraft:cross","color":"red"}]},
                 {"type":"minecraft:set_banner_pattern","append":true,

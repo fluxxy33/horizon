@@ -638,6 +638,25 @@ impl StackData {
             _ => self.set_other(id, tag),
         }
     }
+    /// Writes out what [`Self::ominous_banner`] stands for, so that one of its
+    /// components can change.
+    pub fn unfold_ominous_banner(&mut self) {
+        if !self.ominous_banner {
+            return;
+        }
+        let saved = components_tag(0, Some(self));
+        let part = |id: &str| saved.as_ref().and_then(|saved| saved.get(id)).cloned();
+        self.ominous_banner = false;
+        self.banner_patterns =
+            crate::banner_layer::layers_from_nbt(part("minecraft:banner_patterns").as_ref());
+        for id in [
+            "minecraft:item_name",
+            "minecraft:rarity",
+            "minecraft:tooltip_display",
+        ] {
+            self.set_other(id, part(id));
+        }
+    }
     /// Set (or with None remove) a preserved component.
     /// This setter deliberately remains infallible. Invalid opaque effect payloads
     /// refuse replacement without changing either the previous raw value or cache.
