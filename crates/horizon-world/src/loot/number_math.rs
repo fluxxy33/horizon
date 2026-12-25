@@ -37,7 +37,8 @@ pub fn int(v: &Value, mut draw: impl FnMut(&Value) -> i32) -> Option<i32> {
             match k {
                 "sub" => a.checked_sub(b),
                 _ if b == 0 => None,
-                "div" => Some(a.wrapping_div(b)),
+                // `Math.divideExact`: MIN / -1 is no `int`.
+                "div" => a.checked_div(b),
                 "mod" => Some(a.wrapping_rem(b)),
                 k => {
                     // Math.floorDiv and Math.floorMod round toward negative infinity.
@@ -154,6 +155,7 @@ mod tests {
             (json!({"type":"minecraft:abs","input":-4}), 4),
             // What vanilla throws on reads as 0.
             (two("div", 1, 0), 0),
+            (two("div", i32::MIN, -1), 0),
             (two("sub", i32::MIN, 1), 0),
             (json!({"type":"minecraft:pow","base":2,"exponent":40}), 0),
         ] {
