@@ -64,6 +64,38 @@ fn scoped_host_reads_live_other_mob_before_stale_snapshot() {
     });
 }
 
+/// Inside a goal too, `LivingEntity.isBaby` goes by the type as well as the
+/// age: the ticking mob is of a content type with `"baby": true`, the other
+/// one a frog, which vanilla never lets be a baby (`Frog.canBeABaby`).
+#[test]
+#[ignore = "daily"]
+fn scoped_host_living_baby_goes_by_the_type_as_well_as_the_age() {
+    with_game(|game| {
+        let mut always_baby = game.res.mob_types()["minecraft:creeper"].clone();
+        std::sync::Arc::make_mut(&mut always_baby).always_baby = true;
+        let mut actor = Mob::new(9001, always_baby, Vec3::ZERO, 0.0);
+        let frog = game.res.mob_types()["minecraft:frog"].clone();
+        let mut other = Mob::new(9002, frog, Vec3::ZERO, 0.0);
+        other.extra.age = -24000;
+        let live = OneMob(&other);
+        let mut world = game.mob_world_base(&[]);
+        world.goal_host = Some(game);
+        world.live_mobs = Some(&live);
+        let context = GoalCx {
+            m: &mut actor,
+            w: &world,
+            host: game,
+            blows: None,
+        };
+        let own = context.mob_handle().living();
+        let other = LivingRef::new(context.lookup_entity(9002).unwrap());
+        assert_eq!(
+            (own.baby(&context), other.baby(&context)),
+            (Some(true), Some(false))
+        );
+    });
+}
+
 #[test]
 #[ignore = "daily"]
 fn scoped_host_known_uuid_reads_none_for_goal_mobs_without_minting() {
