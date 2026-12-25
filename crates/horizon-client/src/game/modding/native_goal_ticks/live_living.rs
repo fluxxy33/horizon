@@ -74,7 +74,7 @@ impl GoalCx<'_, '_> {
     }
 
     pub(super) fn r_living_baby(&self, living: LivingRef) -> Option<bool> {
-        Some(self.live_living_mob(living)?.extra.age < 0)
+        Some(self.live_living_mob(living)?.is_baby())
     }
 
     pub(super) fn r_living_equipment(

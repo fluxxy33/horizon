@@ -6703,15 +6703,62 @@ impl Renderer {
     /// the same device (it takes `spare_surface`).
     #[horizon_mod_api_macros::replaceable]
     pub fn release_surface(&mut self) {
-        self.frame_gen.stop();
-        self.stop_display_reader();
-        self.queue.wait();
+        self.finish_surface_work();
         *self
             .spare_surface
             .get_mut()
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
             self.surface.take().and_then(|s| Arc::try_unwrap(s).ok());
     }
+
+    fn finish_surface_work(&mut self) {
+        self.frame_gen.stop();
+        self.stop_display_reader();
+        self.queue.wait();
+    }
+
+    /// Android destroys the native window after the suspend callback. Drop both
+    /// surface slots and join any threads holding the old surface before returning.
+    #[cfg(target_os = "android")]
+    pub fn suspend_android_surface(&mut self) {
+        self.finish_surface_work();
+        let spare = self
+            .spare_surface
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        drop_android_surfaces(&mut self.surface, spare, || {
+            gpu_wait::before_surface_change(&self.device);
+        });
+        self.suspended = true;
+    }
+
+    /// Winit's Android Window resolves its handle through the activity's current
+    /// native window. Only the swapchain and size-dependent targets need updating.
+    #[cfg(target_os = "android")]
+    pub fn resume_android_surface(&mut self) -> Result<Arc<Window>> {
+        let window = self.window.clone();
+        if self.device_lost() {
+            // The caller can recover the device once the window is active again.
+            return Ok(window);
+        }
+        if self.offscreen.is_none() {
+            self.surface = Some(Arc::new(self.instance.create_surface(window.clone())?));
+            // Even when the extent is unchanged, the new swapchain needs configuring.
+            self.surface_unconfigured = true;
+        }
+        // An offscreen export keeps its own fixed extent (`resize` skips it).
+        self.suspended = false;
+        let size = window.inner_size();
+        self.resize(size.width, size.height);
+        if !self.suspended && !self.configure_failed {
+            self.surface_unconfigured = false;
+        }
+        if self.surface.is_some() {
+            self.surface_recreated();
+        }
+        Ok(window)
+    }
+
     /// Reattach a window after surface loss or a failed renderer replacement.
     pub fn recreate_surface(&mut self) -> Result<()> {
         self.queue.wait();
@@ -14806,6 +14853,19 @@ fn resize_needs_reconfigure(
     has_target: bool,
 ) -> bool {
     current != next || surface_unconfigured || !has_target
+}
+
+#[cfg(any(target_os = "android", test))]
+fn drop_android_surfaces<T, U>(
+    active: &mut Option<T>,
+    spare: &mut Option<U>,
+    finish: impl FnOnce(),
+) {
+    if active.is_some() || spare.is_some() {
+        finish();
+        *active = None;
+        *spare = None;
+    }
 }
 
 /// 1x1 transparent RGBA8 texel used when an optional texture exceeds the device limit.

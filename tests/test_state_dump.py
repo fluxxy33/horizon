@@ -124,7 +124,7 @@ class StateDumpDiffTest(unittest.TestCase):
         # split the record there (str.splitlines would)
         found = tick(0)
         found['block_entities'][0]['data'] = {'$c': {'Note': {'$str': 'a\u2028b'}}}
-        folder = Path(tempfile.mkdtemp())
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         path = folder / 'dump.jsonl'
         path.write_text(json.dumps(found, ensure_ascii=False) + '\n', encoding='utf-8')
         loaded = state_dump.load_dump(path)
@@ -271,17 +271,16 @@ class StateDumpDiffTest(unittest.TestCase):
         self.assertIn('first difference: dimension=minecraft:the_nether', out.getvalue())
 
     def test_prepare_dir_rejects_a_saved_world(self):
-        folder = Path(tempfile.mkdtemp())
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (folder / 'world').mkdir()
         with self.assertRaises(SystemExit):
             state_dump.prepare_dir(folder)
-        fresh = Path(tempfile.mkdtemp())
+        fresh = Path(self.enterContext(tempfile.TemporaryDirectory()))
         state_dump.prepare_dir(fresh)
         self.assertTrue((fresh / 'server.properties').exists())
 
     def write(self, rows):
-        folder = tempfile.mkdtemp()
-        path = Path(folder) / 'dump.jsonl'
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'dump.jsonl'
         path.write_text(''.join(json.dumps(r) + '\n' for r in rows))
         return path
 

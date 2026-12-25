@@ -24,6 +24,13 @@ fn release_settled(pending: bool, last_unload: Option<Instant>, now: Instant) ->
     pending && last_unload.is_some_and(|last| now.saturating_duration_since(last) >= RELEASE_QUIET)
 }
 
+/// Whether a settled release of level `here` may drop the structure starts it keeps: not while a
+/// `/pregen` task, paused or not, is left in it. Its next chunks ask for them, and one built again
+/// has lost what its pieces placed.
+fn release_drops_starts<L: PartialEq>(pregen: Option<L>, here: L) -> bool {
+    pregen != Some(here)
+}
+
 /// Records an unload timestamp when a settled release is armed and an unload
 /// occurred (far terrain turned off in `prepare_lod`, or far tiles / columns
 /// removed, #19332).
@@ -1083,7 +1090,9 @@ impl Game<'_> {
         if self.renderer.is_none() && self.release_settled_now(now) && !self.streaming.busy() {
             self.release_when_settled = false;
             self.release_last_unload = None;
-            self.streaming.forget_kept_starts();
+            if release_drops_starts(self.pregen_level(), self.dim) {
+                self.streaming.forget_kept_starts();
+            }
             if let Some(host) = self.lan.as_mut() {
                 host.hub.encoder.shrink_to_fit();
                 host.states.shrink_to_fit();
@@ -1222,7 +1231,7 @@ pub(in crate::game) fn view_center(own: (i32, i32), cache: (i32, i32)) -> (i32, 
 
 #[cfg(test)]
 mod release_settled_tests {
-    use super::{record_release_unload, release_settled};
+    use super::{record_release_unload, release_drops_starts, release_settled};
     use std::time::{Duration, Instant};
 
     /// A render distance shrink is released only after its unloads: a smaller view already
@@ -1249,6 +1258,15 @@ mod release_settled_tests {
             Some(start),
             start + Duration::from_secs(3)
         ));
+    }
+
+    /// A release that settles while a `/pregen` task is paused leaves its level's starts, and
+    /// drops those of the other levels.
+    #[test]
+    fn a_release_keeps_the_starts_of_a_level_under_pregeneration() {
+        assert!(!release_drops_starts(Some("overworld"), "overworld"));
+        assert!(release_drops_starts(Some("the_nether"), "overworld"));
+        assert!(release_drops_starts(None, "overworld"));
     }
 
     /// Turning far terrain off or draining `Lod::removed()` records an unload
