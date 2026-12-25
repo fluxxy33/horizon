@@ -844,14 +844,11 @@ pub fn limited_count(limit: &Value, count: i32, mut int: impl FnMut(&Value) -> i
     if limit.is_number() || limit.get("type").is_some() {
         return int(limit);
     }
-    let mut count = count;
-    if !limit["min"].is_null() {
-        count = count.max(int(&limit["min"]));
-    }
-    if !limit["max"].is_null() {
-        count = count.min(int(&limit["max"]));
-    }
-    count
+    let mut bound = |key: &str| (!limit[key].is_null()).then(|| int(&limit[key]));
+    let min = bound("min").unwrap_or(i32::MIN);
+    // `IntLimit.clamp`: bounds that cross meet at the minimum.
+    let max = bound("max").unwrap_or(i32::MAX).max(min);
+    count.clamp(min, max)
 }
 
 /// `DyeColor.getTextureDiffuseColor` in `DyeColor.VALUES` order (white to
@@ -6008,6 +6005,25 @@ mod native_kinds_tests {
             let mut random = LegacyRandom::new(1);
             let items = data.roll("minecraft:test", &mut random, 0.0, None, None);
             assert_eq!(items[0].count, expected, "{limit}");
+        }
+        // Bounds that cross once drawn meet at the minimum: vanilla 26.4.1 gives 13
+        // for each of these seeds.
+        let limit: Value = serde_json::from_str(
+            r#"{"min":{"type":"minecraft:uniform","min":11,"max":14},
+                "max":{"type":"minecraft:uniform","min":2,"max":4}}"#,
+        )
+        .unwrap();
+        for seed in [1, 17, 1234] {
+            let mut random = LegacyRandom::new(seed);
+            let count = limited_count(&limit, 10, |v| match v["type"].as_str() {
+                Some(_) => next_int(
+                    &mut random,
+                    v["min"].as_i64().unwrap() as i32,
+                    v["max"].as_i64().unwrap() as i32,
+                ),
+                None => 0,
+            });
+            assert_eq!(count, 13, "seed {seed}");
         }
     }
 
