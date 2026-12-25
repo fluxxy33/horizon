@@ -454,6 +454,23 @@ impl<'a> Validation<'a> {
                 }
                 return Ok(());
             }
+            "number_dispatcher" => {
+                for case in values(&value["cases"]) {
+                    let condition = self.condition(&case["condition"])?;
+                    if condition != Some(false) {
+                        self.provider(&case["value"])?;
+                    }
+                    if condition == Some(true) {
+                        return Ok(());
+                    }
+                }
+                &["default"]
+            }
+            "weighted_list" => {
+                return values(&value["distribution"])
+                    .iter()
+                    .try_for_each(|entry| self.provider(&entry["data"]));
+            }
             _ => &[],
         };
         if let Some(values) = value.as_array() {

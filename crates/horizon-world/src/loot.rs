@@ -2755,7 +2755,9 @@ impl<R: RandomSource> Context<'_, R> {
             Value::Object(_) => match v["type"].as_str().unwrap_or("") {
                 "minecraft:conditional"
                 | "minecraft:number_dispatcher"
-                | "minecraft:weighted_list" => self.chosen_number(v).map_or(0, |v| self.int(v)),
+                | "minecraft:weighted_list" => {
+                    self.chosen_number(v).map_or(0, |(_level, v)| self.int(v))
+                }
                 "minecraft:constant" => self.int(&v["value"]),
                 "minecraft:uniform" => {
                     let min = self.int(&v["min"]);
@@ -2773,10 +2775,11 @@ impl<R: RandomSource> Context<'_, R> {
         }
     }
     /// The provider a `conditional`, a `number_dispatcher` or a
-    /// `weighted_list` picks; none reads as 0.
-    fn chosen_number<'v>(&mut self, v: &'v Value) -> Option<&'v Value> {
-        let _level = nesting::enter()?;
-        match v["type"].as_str()? {
+    /// `weighted_list` picks; none reads as 0. The level is held while the
+    /// chosen provider is read, which may choose again.
+    fn chosen_number<'v>(&mut self, v: &'v Value) -> Option<(nesting::Level, &'v Value)> {
+        let level = nesting::enter()?;
+        let chosen = match v["type"].as_str()? {
             "minecraft:conditional" if self.condition(&v["condition"]) => v.get("on_true"),
             "minecraft:conditional" => v.get("on_false"),
             "minecraft:number_dispatcher" => v["cases"]
@@ -2787,19 +2790,26 @@ impl<R: RandomSource> Context<'_, R> {
                 .map_or(v.get("default"), |case| case.get("value")),
             _ => {
                 let entries = v["distribution"].as_array()?;
-                let weight = |e: &Value| e["weight"].as_i64().unwrap_or(1).max(0) as i32;
-                let total = entries.iter().map(weight).fold(0, i32::saturating_add);
+                // Codec.INT cuts a decimal weight, so 0.5 is 0.
+                let weight = |e: &Value| match &e["weight"] {
+                    Value::Null => 1,
+                    weight => int_value(weight).unwrap_or(0).max(0),
+                };
+                // `WeightedRandom.getTotalWeight` refuses a total past an int.
+                let total =
+                    i32::try_from(entries.iter().map(weight).fold(0, i64::saturating_add)).ok()?;
                 if total == 0 {
                     return None;
                 }
-                let mut pick = self.random.next_int_bound(total).unwrap_or(0);
+                let mut pick = i64::from(self.random.next_int_bound(total).unwrap_or(0));
                 let chosen = entries.iter().find(|e| {
                     pick -= weight(e);
                     pick < 0
                 })?;
                 chosen.get("data")
             }
-        }
+        }?;
+        Some((level, chosen))
     }
     fn float(&mut self, v: &Value) -> f32 {
         match v {
@@ -2807,7 +2817,9 @@ impl<R: RandomSource> Context<'_, R> {
             Value::Object(_) => match v["type"].as_str().unwrap_or("") {
                 "minecraft:conditional"
                 | "minecraft:number_dispatcher"
-                | "minecraft:weighted_list" => self.chosen_number(v).map_or(0., |v| self.float(v)),
+                | "minecraft:weighted_list" => self
+                    .chosen_number(v)
+                    .map_or(0., |(_level, v)| self.float(v)),
                 "minecraft:constant" => self.float(&v["value"]),
                 "minecraft:uniform" => {
                     let min = self.float(&v["min"]);
@@ -5917,6 +5929,13 @@ mod native_kinds_tests {
                     .to_owned(),
                 7,
             ),
+            // A decimal weight is cut to an int, so 0.5 is never picked.
+            (
+                r#"{"type":"minecraft:weighted_list","distribution":[
+                    {"data":3,"weight":0.5},{"data":7,"weight":1}]}"#
+                    .to_owned(),
+                7,
+            ),
         ] {
             let data = table(
                 "choice_numbers",
@@ -5929,6 +5948,32 @@ mod native_kinds_tests {
             let items = data.roll("minecraft:test", &mut random, 0.0, None, None);
             assert_eq!(items[0].count, expected, "{provider}");
         }
+    }
+
+    /// Choosing providers nested past the depth limit read as 0, and a weight
+    /// past an int picks nothing.
+    #[test]
+    fn choosing_providers_stop_at_their_limits() {
+        let data = table("choice_limits", "{}");
+        let count = |links: u32, weight: i64| {
+            let mut count = serde_json::json!(5);
+            for _ in 0..links {
+                count = serde_json::json!({"type":"minecraft:weighted_list",
+                    "distribution":[{"data":count,"weight":weight}]});
+            }
+            let table = serde_json::json!({"pools":[{"rolls":count,
+                "entries":[{"type":"minecraft:item","name":"minecraft:stick"}]}]});
+            let mut random = LegacyRandom::new(1);
+            data.roll_inline(&table, &mut random).len()
+        };
+        assert_eq!(count(10, 1), 5);
+        assert_eq!(count(1, i64::from(i32::MAX) + 1), 0);
+        // The server thread's stack is larger than a test's.
+        std::thread::scope(|scope| {
+            let thread = std::thread::Builder::new().stack_size(8 << 20);
+            let deep = thread.spawn_scoped(scope, || count(nesting::MAX_DEPTH + 1, 1));
+            assert_eq!(deep.unwrap().join().unwrap(), 0);
+        });
     }
 
     /// `SetAttributesFunction`: a modifier replaces the entry with its
