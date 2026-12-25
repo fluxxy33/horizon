@@ -12,8 +12,9 @@ Exit codes: 0 = compared (win or no-signal), 2 = hash mismatch, a
 failed bench run, or (--callgrind-only) a missing Ir total on either
 side. With --require-win, no-signal also exits 2.
 The evidence bar (docs/memory-benchmark.md): a win needs every adjacent
-interleaved pair to agree, >= 4 pairs, and a matching hash printed by
-every run; anything less is no-signal (exit 2 with --require-win).
+interleaved pair to agree, >= 4 pairs covering both orders, and a matching
+hash printed by every run. Incomplete evidence is no-signal (exit 2 with
+--require-win).
 """
 
 import argparse
