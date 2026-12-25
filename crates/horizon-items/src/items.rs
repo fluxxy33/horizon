@@ -3392,10 +3392,11 @@ impl<R: RandomSource> LootContext<'_, R> {
                 }
                 "minecraft:toggle_tooltips" => {
                     let id = "minecraft:tooltip_display";
-                    let old = stack.data().and_then(|d| d.other(id));
-                    let display = horizon_world::loot::toggled_tooltips(old, &f["toggles"]);
-                    stack.data_mut().set_other(id, display);
-                    stack.tidy();
+                    let old = stack.component(id, self.items);
+                    let toggled =
+                        horizon_world::loot::toggled_tooltips(old.as_ref(), &f["toggles"]);
+                    let shown = || horizon_core::nbt::Tag::Compound(Default::default());
+                    stack.set_component(id, toggled.unwrap_or_else(shown), self.items);
                 }
                 // EnchantRandomlyFunction: one enchantment the item accepts,
                 // at a level between its min and max.
@@ -7196,6 +7197,60 @@ mod tests {
             {"type":"minecraft:enchant_with_levels","levels":{"type":"minecraft:constant","value":30.0}}]}]}]});
         let drops = ctx(&items, None, &props, "").evaluate(&dirt, &mut random);
         assert!(drops[0].enchantments().is_empty());
+    }
+
+    /// `ToggleTooltips` starts from the stack's effective display, an ominous
+    /// banner's included, and replaces a removal of it.
+    #[test]
+    fn toggle_tooltips_builds_on_the_effective_display() {
+        use horizon_core::nbt::Tag;
+        let mut items = Items::for_tests(HashMap::new());
+        let Tag::Compound(prototype) =
+            horizon_client_core::scoreboard::json_to_tag(&json!({"minecraft:tooltip_display":{}}))
+        else {
+            unreachable!()
+        };
+        items.component_defaults =
+            Arc::new(HashMap::from([("minecraft:stick".to_owned(), prototype)]));
+        let props = horizon_world::chunk::BlockProperties::new();
+        let roll = |components: Value, shown: bool| {
+            let table = json!({"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:stick",
+                "modifier":[
+                    {"type":"minecraft:set_components","components":components},
+                    {"type":"minecraft:toggle_tooltips","toggles":{"minecraft:lore":shown}}]}]}]});
+            ctx(&items, None, &props, "")
+                .evaluate(&table, &mut LegacyRandom::new(1))
+                .remove(0)
+        };
+        let saved = |stack: &ItemStack| {
+            let saved = crate::item_data::encode_components(stack).expect("components");
+            horizon_client_core::scoreboard::tag_to_json(&saved)
+        };
+        let removed = json!({"!minecraft:tooltip_display":{}});
+        assert_eq!(
+            saved(&roll(removed.clone(), false)),
+            json!({"minecraft:tooltip_display": {"hidden_components": ["minecraft:lore"]}})
+        );
+        let plain = ItemStack::new("minecraft:stick", 1);
+        assert_eq!(roll(removed, true), plain);
+        let bare = Tag::compound([(
+            "hidden_components",
+            Tag::List(vec![Tag::String("lore".into())]),
+        )]);
+        let toggles = json!({"minecraft:lore":true});
+        assert_eq!(
+            horizon_world::loot::toggled_tooltips(Some(&bare), &toggles),
+            None
+        );
+
+        let mut banner = ItemStack::new("minecraft:white_banner", 1);
+        banner.data_mut().ominous_banner = true;
+        let hide = json!({"type":"minecraft:toggle_tooltips","toggles":{"minecraft:lore":false}});
+        ctx(&items, None, &props, "").modifiers(&hide, &mut banner, &mut LegacyRandom::new(1));
+        assert_eq!(
+            saved(&banner)["minecraft:tooltip_display"],
+            json!({"hidden_components": ["minecraft:banner_patterns", "minecraft:lore"]})
+        );
     }
 
     /// `ToggleTooltips` hides and shows the item's tooltip lines.

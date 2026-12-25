@@ -781,14 +781,14 @@ pub fn toggled_tooltips(old: Option<&Tag>, toggles: &Value) -> Option<Tag> {
         _ => Vec::new(),
     };
     for (component, shown) in toggles.as_object().into_iter().flatten() {
-        let component = Tag::String(
-            crate::datafix::dynamic::namespaced(component)
-                .as_str()
-                .into(),
+        use crate::datafix::dynamic::namespaced;
+        let component = namespaced(component);
+        // The saved ids may lack their namespace too.
+        hidden.retain(
+            |h| !matches!(h, Tag::String(id) if namespaced(&id.to_string_lossy()) == component),
         );
-        hidden.retain(|h| *h != component);
         if shown.as_bool() == Some(false) {
-            hidden.push(component);
+            hidden.push(Tag::String(component.as_str().into()));
         }
     }
     if !hidden.is_empty() {
