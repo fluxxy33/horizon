@@ -3232,6 +3232,10 @@ impl<R: RandomSource> LootContext<'_, R> {
     /// was never accepted), and the roll aborts. A legitimately empty
     /// selection (`Ok(None)` from `weighted`) does not abort.
     fn modifiers(&self, m: &Value, stack: &mut ItemStack, random: &mut R) -> bool {
+        // Too deep a chain is skipped, as in the main engine.
+        let Some(_level) = horizon_world::loot::nesting::enter() else {
+            return false;
+        };
         let list: Vec<&Value> = match m {
             Value::Array(a) => a.iter().collect(),
             Value::Object(_) => vec![m],
