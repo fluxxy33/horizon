@@ -185,12 +185,16 @@ def plain(v, full, typed=False):
     return v
 
 
-def select(v, path):
+def select(v, path, *, typed=False):
     for p in path:
         if isinstance(v, list):
             v = v[int(p)]
         elif isinstance(v, tuple):
-            v = v[1][int(p)]
+            kind, val = v
+            v = val[int(p)]
+            # A selected byte/long array element has the scalar type of its array.
+            if typed and kind in ('B', 'L'):
+                v = (kind.lower(), v)
         else:
             v = v[p]
     return v
@@ -220,7 +224,7 @@ def main(argv):
             return 0
     else:
         value = read_dat(path)
-    print(json.dumps(plain(select(value, rest), full, typed), indent=1))
+    print(json.dumps(plain(select(value, rest, typed=typed), full, typed), indent=1))
     return 0
 
 
