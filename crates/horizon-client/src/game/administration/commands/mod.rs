@@ -637,6 +637,27 @@ impl Game<'_> {
                 Text::translate("entity.minecraft.falling_block_type", &[block])
             }
             Target::Mob(id) => self.mob_command_name(id),
+            // `Entity.getName`: the name the stand has now. A name tag changes
+            // it after the stand's compound was loaded. Until then the loaded
+            // component answers: the live text has its `§` codes resolved, and
+            // `Component.getString` keeps them.
+            Target::Stand(id) => {
+                let live = self
+                    .armor_stands
+                    .iter()
+                    .find(|a| a.id == id)
+                    .and_then(|a| a.custom_name.as_ref());
+                let loaded = self.persist_raw(id).and_then(|r| r.get("CustomName"));
+                match (live, loaded) {
+                    (Some(name), Some(c)) if horizon_client::entity_nbt::name_text(c) == *name => {
+                        horizon_client::scoreboard::comp_text(
+                            &horizon_client::scoreboard::tag_to_json(c),
+                        )
+                    }
+                    (Some(name), _) => name.clone(),
+                    (None, _) => Text::translate("entity.minecraft.armor_stand", &[]),
+                }
+            }
             Target::Dragon(id) => self.dragon_command_name(id),
             Target::General(id) => {
                 if let Some(name) = self
@@ -4862,6 +4883,10 @@ mod selector_bounds_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "armor_stand_name_tests.rs"]
+mod armor_stand_name_tests;
 
 #[cfg(test)]
 #[path = "local_coordinate_command_tests.rs"]

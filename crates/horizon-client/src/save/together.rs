@@ -428,15 +428,10 @@ impl Running {
         if let Some((sequence, record)) = older {
             // It is still there although its turn is over: its write failed.
             self.older.insert(key, sequence);
-            return Ok(
-                match record
-                    .as_ref()
-                    .and_then(|record| record.tag.get("Entities"))
-                {
-                    Some(Tag::List(list)) => list.clone(),
-                    _ => Vec::new(),
-                },
-            );
+            return Ok(record
+                .as_ref()
+                .and_then(|record| record_entities(&record.tag))
+                .unwrap_or_default());
         }
         stored_entities(target, key)
     }
@@ -602,12 +597,9 @@ fn stored_entities(target: &Target<'_>, (x, z): (i32, i32)) -> Result<Vec<Tag>> 
             return Ok(Vec::new());
         };
         upgrade_record(Folder::Entities, &mut record, || None)?;
-        if let Tag::Compound(mut fields) = record.tag
-            && let Some(Tag::List(list)) = fields.remove(&"Entities".into())
-        {
-            return Ok(list);
-        }
-        Err(format!("the entities of chunk {x},{z} cannot be read").into())
+        // The record written from these says that they have their effects' modifiers.
+        record_entities(&record.tag)
+            .ok_or_else(|| format!("the entities of chunk {x},{z} cannot be read").into())
     };
     list().or_else(|error| {
         // As a load of it: a damaged record has no entities, and any other that does not read stays as it is.
