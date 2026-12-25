@@ -7,6 +7,7 @@
 # (`cfg=` alone: the unconditional ones). Lines starting with # are comments.
 horizon_client::game::native_book_backings::Key  kind=struct  #22884
 horizon_client::game::native_teams::color_name  #27314
+horizon_client::game::native_panel_recipes::tab_places  #28064
 horizon_client::game::native_book_backings::Key::dimension  #22884
 horizon_client::game::native_book_backings::Key::pos  #22884
 horizon_client::game::native_book_backings::Key::slot  #22884
@@ -928,3 +929,8 @@ horizon_client::game::commands::extra::PerfStart::console  #28217
 horizon_client::game::commands::extra::PerfStart::rcon  #28217
 horizon_client::game::commands::extra::PerfStart::source  #28217
 horizon_client::game::commands::extra::ProfileFetch::source  #28217
+horizon_client::game::raids::Game<'_>::load_raid_omen_position  #28288
+horizon_client::game::raids::Game<'_>::save_raid_omen_position  #28288
+horizon_client::game::raids::Raiding::omen_loaded  #28288
+horizon_client::game::raids::Raiding::omen_position  #28288
+horizon_client::game::levels::Game<'_>::clear_failed_entity_reads  #28454

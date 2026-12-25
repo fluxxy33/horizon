@@ -77,6 +77,8 @@ fn shaders_translate_to_hlsl_for_directx_12_and_glsl_for_opengl() {
                 path,
                 super::entity_shader() + include_str!("../prepared_model.wgsl"),
             ));
+        } else if name == "block_instance.wgsl" {
+            sources.push((path, super::entity_shader() + &text));
         } else if name == "visbuffer.wgsl" || name == "quad_cull.wgsl" {
             // Appended to terrain.wgsl (gfx/visbuffer.rs, gfx/quad_cull.rs).
             sources.push((path, super::terrain_shader() + &text));

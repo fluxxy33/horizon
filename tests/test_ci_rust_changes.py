@@ -10,12 +10,24 @@ import unittest
 from tests.symlinks import symlink_or_skip
 from tools.ci.rust_changes import (
     EMBEDDED, UNKNOWN_CHANGE, changed_entries, changed_paths, declared_internals, mentions_replaceable, needs_android,
-    needs_launcher, needs_mod_api, needs_rust, needs_rust_alone, needs_server_build, needs_tooling,
-    needs_windows_wasm_cache, selections,
+    needs_extension_pair, needs_launcher, needs_mod_api, needs_rust, needs_rust_alone, needs_server_build, needs_tooling,
+    needs_wgpu_hal, needs_windows_wasm_cache, selections,
 )
 
 
 class RustChangesTests(unittest.TestCase):
+    def test_vendored_hal_tests_follow_only_the_crate_and_unknown_diffs(self):
+        for path in ("third_party/wgpu-hal/src/vulkan/adapter.rs", "third_party/wgpu-hal/README.md"):
+            self.assertTrue(needs_rust([path]))
+            self.assertTrue(needs_wgpu_hal([("D", path)]))
+        self.assertTrue(needs_wgpu_hal([("?", UNKNOWN_CHANGE)]))
+        self.assertFalse(needs_wgpu_hal([("M", "Cargo.lock"), ("A", "third_party/wgpu-hal-extra/lib.rs")]))
+
+    def test_removing_the_vendored_crate_skips_its_tests(self):
+        changes = [("D", "third_party/wgpu-hal/src/lib.rs"), ("M", "Cargo.toml")]
+        self.assertTrue(needs_wgpu_hal(changes))
+        self.assertFalse(needs_wgpu_hal([*changes, ("D", "third_party/wgpu-hal/Cargo.toml")]))
+
     def test_only_content_changes_skip_rust(self):
         self.assertFalse(needs_rust([]))
         self.assertFalse(needs_rust([
@@ -82,6 +94,24 @@ class RustChangesTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertFalse(needs_windows_wasm_cache([path]))
         self.assertFalse(needs_windows_wasm_cache([]))
+
+    def test_the_native_and_wasm_pair_follows_the_mod_api_the_runtimes_and_the_tool(self):
+        for path in [
+            "crates/horizon-mod-api/src/lib.rs", "crates/horizon-mod-api-macros/src/extension.rs",
+            "crates/horizon-mod-vocab/src/parts/extension.rs", "crates/horizon-mod-runtime/src/lib.rs",
+            "crates/horizon-mod-wasm/src/lib.rs", "crates/horizon-mod-wasm/tests/extension-pair/Cargo.toml",
+            "crates/horizon-mod-package/src/lib.rs", "crates/cargo-horizon-mod/src/wasm.rs", "Cargo.lock",
+            ".github/workflows/ci.yml", "tools/ci/rust_changes.py", "tools/ci/extension_pair.sh",
+            "tools/ci/rust-version", "crates/horizon-core/src/nbt.rs",
+            # extension_pair.rs makes its block entity types itself.
+            "crates/horizon-client-core/src/block_entity_types.rs",
+        ]:
+            with self.subTest(path=path):
+                self.assertTrue(needs_extension_pair(["docs/setup.md", path]))
+        for path in ["docs/setup.md", "crates/horizon-client/src/game.rs", "crates/horizon-world/src/lib.rs",
+                     "crates/horizon-mod-api/README.md", "launcher/src/main.rs", "tests/test_ci_runners.py"]:
+            with self.subTest(path=path):
+                self.assertFalse(needs_extension_pair([path]))
 
     def test_moving_cache_source_into_docs_still_requires_rust_and_windows_cache_tests(self):
         with tempfile.TemporaryDirectory() as directory:
