@@ -538,17 +538,14 @@ impl LootEntity {
         }
     }
     /// The components `Entity.get` answers, as far as the capture holds them:
-    /// what `copy_components` can take from the entity.
+    /// what `copy_components` can take from the entity. An entity always has
+    /// custom data, empty by default (`CustomData.EMPTY`), and a drop gets even that.
     pub fn components(&self) -> Vec<(String, Tag)> {
         let text = |value: Option<&String>| value.map(|v| Tag::String(v.as_str().into()));
-        let data = self.custom_data.clone();
         [
             ("custom_name", self.custom_name.clone()),
             ("profile", self.profile.clone()),
-            (
-                "custom_data",
-                data.filter(|data| !matches!(data, Tag::Compound(map) if map.is_empty())),
-            ),
+            ("custom_data", self.custom_data.clone()),
             (
                 "sheep/color",
                 text(self.sheep.as_ref().map(|(color, _)| color)),
@@ -6467,15 +6464,18 @@ mod native_kinds_tests {
         chicken.chicken_variant = Some("minecraft:cold".into());
         chicken.custom_name = Some(Tag::String("Bob".into()));
         chicken.custom_data = Some(Tag::compound([("boss", Tag::Int(1))]));
-        let params = EntityLootParams {
-            this: chicken,
-            ..Default::default()
+        let held = |this: LootEntity| {
+            let params = EntityLootParams {
+                this,
+                ..Default::default()
+            };
+            let drops = data.roll_entity("minecraft:test", &mut LegacyRandom::new(1), &params);
+            let mut held = drops[0].components.clone();
+            held.sort_by(|a, b| a.0.cmp(&b.0));
+            held
         };
-        let drops = data.roll_entity("minecraft:test", &mut LegacyRandom::new(1), &params);
-        let mut held = drops[0].components.clone();
-        held.sort_by(|a, b| a.0.cmp(&b.0));
         assert_eq!(
-            held,
+            held(chicken),
             [
                 (
                     "minecraft:chicken/variant".to_owned(),
@@ -6486,6 +6486,15 @@ mod native_kinds_tests {
                     Some(Tag::compound([("boss", Tag::Int(1))]))
                 ),
             ]
+        );
+        let mut cow = LootEntity::new("minecraft:cow");
+        cow.custom_data = Some(Tag::Compound(Default::default()));
+        assert_eq!(
+            held(cow),
+            [(
+                "minecraft:custom_data".to_owned(),
+                Some(Tag::Compound(Default::default()))
+            )]
         );
     }
 
