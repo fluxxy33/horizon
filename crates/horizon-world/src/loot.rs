@@ -545,7 +545,12 @@ impl LootEntity {
         [
             ("custom_name", self.custom_name.clone()),
             ("profile", self.profile.clone()),
-            ("custom_data", self.custom_data.clone()),
+            (
+                "custom_data",
+                self.custom_data
+                    .clone()
+                    .or_else(|| Some(Tag::Compound(Default::default()))),
+            ),
             (
                 "sheep/color",
                 text(self.sheep.as_ref().map(|(color, _)| color)),
@@ -6487,10 +6492,8 @@ mod native_kinds_tests {
                 ),
             ]
         );
-        let mut cow = LootEntity::new("minecraft:cow");
-        cow.custom_data = Some(Tag::Compound(Default::default()));
         assert_eq!(
-            held(cow),
+            held(LootEntity::new("minecraft:cow")),
             [(
                 "minecraft:custom_data".to_owned(),
                 Some(Tag::Compound(Default::default()))
