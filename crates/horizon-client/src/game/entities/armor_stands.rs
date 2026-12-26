@@ -2272,6 +2272,11 @@ impl Game<'_> {
                         on_fire: stand.fire_ticks > 0,
                         baby: false,
                         position: Some([stand.position.x, stand.position.y, stand.position.z]),
+                        custom_name: stand
+                            .custom_name
+                            .as_ref()
+                            .map(|n| horizon_client::scoreboard::component_tag(&n.component())),
+                        custom_data: self.custom_data_of(super::commands::Target::Stand(stand.id)),
                         ..horizon_world::loot::LootEntity::new("minecraft:armor_stand")
                     },
                     origin: Some([stand.position.x, stand.position.y, stand.position.z]),

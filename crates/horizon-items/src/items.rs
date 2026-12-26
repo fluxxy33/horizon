@@ -3935,8 +3935,8 @@ impl<R: RandomSource> LootContext<'_, R> {
                 // CopyComponentsFunction: the source getter's components,
                 // filtered by `include`/`exclude`, applied over the
                 // stack's own. The block entity's collected components
-                // are carried; an entity contributes its custom name and
-                // player profile.
+                // are carried; an entity contributes the ones
+                // `LootEntity::components` names.
                 "minecraft:copy_components" => {
                     use horizon_core::nbt::Tag;
                     let source = f["source"].as_str().unwrap_or("");
@@ -3952,19 +3952,9 @@ impl<R: RandomSource> LootContext<'_, R> {
                             })
                             .unwrap_or_default()
                     } else {
-                        match self.source_entity(source) {
-                            Some(e) => {
-                                let mut v = Vec::new();
-                                if let Some(name) = &e.custom_name {
-                                    v.push(("minecraft:custom_name".to_owned(), name.clone()));
-                                }
-                                if let Some(profile) = &e.profile {
-                                    v.push(("minecraft:profile".to_owned(), profile.clone()));
-                                }
-                                v
-                            }
-                            None => Vec::new(),
-                        }
+                        self.source_entity(source)
+                            .map(horizon_world::loot::LootEntity::components)
+                            .unwrap_or_default()
                     };
                     let listed = |key: &str| -> Option<Vec<String>> {
                         f[key].as_array().map(|list| {
@@ -3999,6 +3989,8 @@ impl<R: RandomSource> LootContext<'_, R> {
                             stack.data_mut().set_loot_component(&id, &Some(tag));
                         }
                     }
+                    // A temperate chicken's variant is an egg's own.
+                    crate::item_data::clean_stack(stack, &self.items.component_defaults);
                 }
                 // SetRandomDyesFunction: that many dye colours picked at
                 // random and mixed in (`DyedItemColor.applyDyes` also
