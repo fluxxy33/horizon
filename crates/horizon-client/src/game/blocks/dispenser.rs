@@ -2196,6 +2196,7 @@ impl Game<'_> {
             "minecraft:harvest/beehive",
             "minecraft:harvest/beehive",
             None,
+            Self::center(target),
         ) {
             self.pop_resource(p, stack);
         }
@@ -2209,7 +2210,21 @@ impl Game<'_> {
     /// `LootTable.getRandomItems` of `table` in the context of `parent`: the
     /// draws come from `parent`'s server random sequence when it names one (a
     /// nested `loot_table` entry shares its parent's context), else the level's.
+    /// `origin` is the block's centre or the mob's position.
     pub(super) fn sequence_loot(
+        &mut self,
+        parent: &str,
+        table: &str,
+        held: Option<&ItemStack>,
+        origin: [f64; 3],
+    ) -> Vec<ItemStack> {
+        let place = self.loot_place_at(origin, None);
+        horizon_world::loot::with_native_loot_place(place, || {
+            self.sequence_loot_here(parent, table, held)
+        })
+    }
+    /// `sequence_loot` in the place its caller set around it.
+    fn sequence_loot_here(
         &mut self,
         parent: &str,
         table: &str,
@@ -2276,18 +2291,30 @@ impl Game<'_> {
         target: Option<&horizon_world::loot::LootEntity>,
         interacting: Option<&horizon_world::loot::LootEntity>,
     ) -> Vec<ItemStack> {
+        let place = self.hit_place(None);
+        horizon_world::loot::with_native_loot_place(place, || {
+            self.entity_interact_loot_here(table, held, target, interacting)
+        })
+    }
+    fn entity_interact_loot_here(
+        &mut self,
+        table: &str,
+        held: Option<&ItemStack>,
+        target: Option<&horizon_world::loot::LootEntity>,
+        interacting: Option<&horizon_world::loot::LootEntity>,
+    ) -> Vec<ItemStack> {
         let Some(data) = horizon_client::structure_blocks::loot_data(
             &self.options.resources,
             &self.pack_files(),
             self.res.item_defaults(),
         ) else {
-            return self.sequence_loot(table, table, held);
+            return self.sequence_loot_here(table, table, held);
         };
         let matcher = |predicate: &serde_json::Value, entity: &horizon_world::loot::LootEntity| {
             data.entity_matches(predicate, Some(entity))
         };
         let items = world_items!(self);
-        match items.loot_sequence(table) {
+        let mut drops = match items.loot_sequence(table) {
             Some(sequence) => {
                 let random = self.rand_sequences.get(&sequence, self.level.seed);
                 items.loot_table_entity_interact(table, held, target, interacting, &matcher, random)
@@ -2296,7 +2323,9 @@ impl Game<'_> {
                 let random = &mut self.world.random;
                 items.loot_table_entity_interact(table, held, target, interacting, &matcher, random)
             }
-        }
+        };
+        self.search_drop_maps(&mut drops, None, false);
+        drops
     }
     /// `Entity.spawnAtLocation(level, stack, offset)`: an item at the entity's
     /// feet plus the offset, moving as `new ItemEntity` makes it.
@@ -2343,8 +2372,12 @@ impl Game<'_> {
             false,
             |game, _| {
                 game.mooshroom_shear_puff([at.x, at.y, at.z], height);
-                let mut drops =
-                    game.sequence_loot("minecraft:shearing/mooshroom", table, Some(tool));
+                let mut drops = game.sequence_loot(
+                    "minecraft:shearing/mooshroom",
+                    table,
+                    Some(tool),
+                    [at.x, at.y, at.z],
+                );
                 game.native_use_drops(
                     table,
                     [at.x, at.y, at.z],
@@ -2438,6 +2471,7 @@ impl Game<'_> {
                     "minecraft:shearing/sheep",
                     &format!("minecraft:shearing/sheep/{color}"),
                     Some(shears),
+                    [at.x, at.y, at.z],
                 );
                 for stack in drops {
                     for _ in 0..stack.count {
@@ -2476,6 +2510,7 @@ impl Game<'_> {
                     "minecraft:shearing/bogged",
                     "minecraft:shearing/bogged",
                     Some(shears),
+                    [at.x, at.y, at.z],
                 );
                 for stack in drops {
                     self.spawn_at_location(at, height, stack);
@@ -2494,6 +2529,7 @@ impl Game<'_> {
                     "minecraft:shearing/snow_golem",
                     "minecraft:shearing/snow_golem",
                     Some(shears),
+                    [at.x, at.y, at.z],
                 );
                 for stack in drops {
                     self.spawn_at_location(at, eye, stack);

@@ -318,7 +318,6 @@ fn a_scaled_vehicle_seat_stays_scaled() {
 fn seats_are_the_entity_type_floats() {
     let close = |a: f64, b: f64| (a - b).abs() < 1e-12;
     assert!(close(up(0.86875)[1], 0.868_749_976_158_142_1));
-    assert!(close(f64::from(0.7_f32), 0.699_999_988_079_071));
     assert!(close(
         up(2.0125)[1] - f64::from(0.7_f32),
         1.312_500_059_604_645

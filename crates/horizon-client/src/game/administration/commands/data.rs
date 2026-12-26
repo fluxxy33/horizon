@@ -109,15 +109,11 @@ pub(in crate::game) fn place_summoned(tag: &mut Tag, pos: [f64; 3]) {
             ]),
         );
     }
-    if let Tag::Compound(c) = tag
-        && let Some(Tag::List(riders)) = c.get_mut(&"Passengers".into())
-    {
-        for r in riders {
-            if matches!(r, Tag::Compound(_)) {
-                place_summoned(r, pos);
-            }
+    entity_nbt::for_each_rider(tag, |rider| {
+        if matches!(rider, Tag::Compound(_)) {
+            place_summoned(rider, pos);
         }
-    }
+    });
 }
 
 impl Game<'_> {
@@ -384,7 +380,9 @@ impl Game<'_> {
                 let raw = self.persist_anon("minecraft:end_crystal", c.position);
                 let uuid = self.persist.uuids.get(&id).copied();
                 let tag = c.to_nbt(uuid.unwrap_or_else(random_uuid), raw);
-                crate::game::persist::with_raw(tag, self.persist.raw.get(&id))
+                let mut tag = crate::game::persist::with_raw(tag, self.persist.raw.get(&id));
+                self.save_portal_cooldown(id, &mut tag);
+                tag
             }
             Target::Dragon(id) => {
                 let d = self.dragon.get(id)?;
@@ -2077,7 +2075,7 @@ impl Game<'_> {
     }
 }
 
-/// `horizon:finalize` off `tag` and off the riders under its `Passengers`:
+/// `horizon:finalize` off `tag` and off its riders:
 /// only worldgen leaves it, for a structure mob the game finishes when its
 /// chunk loads (`Game::load_mob`), never for a player to ask for. Taken off the
 /// compounds a player's NBT arrives in: `/summon`'s argument, `/data`'s and the
@@ -2086,11 +2084,7 @@ impl Game<'_> {
 pub(in crate::game) fn strip_finalize_tree(tag: &mut Tag) {
     let Tag::Compound(c) = tag else { return };
     c.remove(&"horizon:finalize".into());
-    if let Some(Tag::List(passengers)) = c.get_mut(&"Passengers".into()) {
-        for passenger in passengers {
-            strip_finalize_tree(passenger);
-        }
-    }
+    entity_nbt::for_each_rider(tag, strip_finalize_tree);
 }
 
 #[cfg(test)]

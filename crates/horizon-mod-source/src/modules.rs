@@ -51,7 +51,7 @@ pub fn walk_module_files(
     dir: PathBuf,
     every_build: bool,
     include_tests: bool,
-    parse: impl Fn(&Path, &str) -> Result<syn::File, String>,
+    mut parse: impl FnMut(&Path, &str) -> Result<syn::File, String>,
 ) -> Result<Vec<ModuleFile>, String> {
     let mut files = Vec::new();
     let mut pending = vec![(module, path, dir, Vec::new())];

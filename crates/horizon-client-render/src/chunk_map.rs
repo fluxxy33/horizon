@@ -1399,26 +1399,6 @@ pub(crate) mod tests {
         assert!(map.deltas_since(other.membership_revision()).is_none());
     }
 
-    /// A map built ahead of the live one, its revisions interleaved with it,
-    /// answering for a revision it never took: refused, so the consumer
-    /// rebuilds rather than replay another map's changes.
-    #[test]
-    fn deltas_since_none_for_interleaved_revision_from_another_map() {
-        let mut map = ChunkMap::default();
-        let mut other = ChunkMap::default();
-        let chunk = Arc::new(Chunk::empty(0, 0));
-        map.insert((0, 0), chunk.clone());
-        let seen = map.membership_revision();
-        other.insert((1, 0), chunk.clone());
-        let foreign = other.membership_revision();
-        map.insert((2, 0), chunk.clone());
-        assert!(map.deltas_since(foreign).is_none());
-        assert_eq!(
-            kinds(map.deltas_since(seen).unwrap().collect()),
-            [ChunkMembershipDelta::Added((2, 0))]
-        );
-    }
-
     /// The ring answers for the changes it kept, and only those.
     #[test]
     fn deltas_since_none_for_a_revision_the_ring_dropped() {

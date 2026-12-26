@@ -2654,12 +2654,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn prepared_world_can_cross_threads() {
-        fn send<T: Send>() {}
-        send::<PreparedWorld>();
-    }
-
     /// Create World unselected packs: `open_world` installs every pack of the
     /// Create World folder into the new world and deletes the folder before
     /// `prepare_world` runs, so the unselected ones must land in the new

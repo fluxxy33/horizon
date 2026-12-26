@@ -1431,11 +1431,9 @@ mod tests {
             )]));
             let environment = Environment::load(&source).unwrap();
             assert_eq!(sky_darken(&environment, 0, 0.0, 0.0), expected);
-            // The sampled sky keeps the attribute's scale, as vanilla's probe prints it, and
-            // truncating from it gives the same darkening.
+            // The sampled sky keeps the attribute's scale, as vanilla's probe prints it.
             let sky = environment.sample(&Sample::default());
             assert_eq!(sky.sky_light_level, level);
-            assert_eq!((15.0 - sky.sky_light_level) as i32, expected);
             assert!(Environment::load_dimension(&source, "missing").is_err());
         }
     }

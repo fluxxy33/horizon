@@ -156,6 +156,11 @@ GUEST_HANDLER_PARAM = re.compile(r"std\s*::\s*sync\s*::\s*Arc\s*<\s*dyn\s+crate\
 # A plain handler trait registered in the vocab with handler!(dyn Trait, ..); generic forms
 # (ResourceHandler<ItemResource>) are followed by <, not matched here.
 HANDLER_REGISTRATION = re.compile(r"handler!\(\s*dyn\s+([A-Za-z_]\w*)\s*[,)]")
+# A provider-generic handler registered in the vocab, as the generator spaces it without spaces:
+# handler!(dyn ItemCapabilityProvider<dyn ItemStorage>, ..) is a new capability on an existing handler.
+PROVIDER_REGISTRATION = re.compile(
+    r"handler!\(\s*dyn\s+((?:Block|Item|Entity)CapabilityProvider)<\s*dyn\s+([A-Za-z_]\w*)"
+)
 
 
 def read_text(path, root_marks):
@@ -618,7 +623,18 @@ def registered_handler_traits(root):
     return set(HANDLER_REGISTRATION.findall(path.read_text(encoding="utf-8", errors="replace")))
 
 
-def guest_wire_without_handlers(guest, base, taken):
+def registered_provider_forms(root):
+    """Provider-generic handler forms the vocab registers with handler! under root, compacted."""
+    if root is None:
+        return set()
+    path = Path(root) / "crates/horizon-mod-vocab/src/wire/wire_handlers.rs"
+    if not path.is_file():
+        return set()
+    return {f"crate::{provider}<dyncrate::{trait}>"
+            for provider, trait in PROVIDER_REGISTRATION.findall(path.read_text(encoding="utf-8", errors="replace"))}
+
+
+def guest_wire_without_handlers(guest, base, taken, providers=()):
     """The head's guest wire with the handler traits it adds removed, and the names of those traits.
 
     A handler is a mod's object the game calls back (`Arc<dyn Trait>`, `handler!` in the vocab); a mod hands one over
@@ -631,7 +647,9 @@ def guest_wire_without_handlers(guest, base, taken):
     signature, not a position, so no other arm moves; the records an arm names go with it, and the caller compares the
     retained records by rank, as for an added call."""
     added = (set(GUEST_HANDLER_VIEW.findall(guest)) - set(GUEST_HANDLER_VIEW.findall(base))) & taken
-    if not added:
+    compact_guest, compact_base = guest.replace(" ", ""), base.replace(" ", "")
+    added_providers = {form for form in providers if form in compact_guest and form not in compact_base}
+    if not added and not added_providers:
         return guest, added
     guest = GUEST_HANDLER_VIEW.sub(lambda line: "" if line[1] in added else line[0], guest)
     guest = GUEST_HANDLER_LOAD.sub(lambda line: "" if line[1] in added else line[0], guest)
@@ -657,10 +675,11 @@ def guest_wire_without_handlers(guest, base, taken):
         # The provider-generic forms of an added trait, as the generator spaces them: a block's, an
         # item's, and an entity's, whose context follows the handler.
         compact = text.replace(" ", "")
-        return any(form.format(trait) in compact for trait in added
-                   for form in ("crate::BlockCapabilityProvider<dyncrate::{}>",
-                                "crate::ItemCapabilityProvider<dyncrate::{}>",
-                                "crate::EntityCapabilityProvider<dyncrate::{},"))
+        return any(form in compact for form in added_providers) or any(
+            form.format(trait) in compact for trait in added
+            for form in ("crate::BlockCapabilityProvider<dyncrate::{}>",
+                         "crate::ItemCapabilityProvider<dyncrate::{}>",
+                         "crate::EntityCapabilityProvider<dyncrate::{},"))
 
     arms = [arm for arm in GUEST_ARM.finditer(guest, max(guest.find(GUEST_DISPATCH), 0))
             if ((handler := GUEST_HANDLER_ARM.match(arm[0])) and handler[1] in added)
@@ -670,7 +689,7 @@ def guest_wire_without_handlers(guest, base, taken):
     guest = remove_added_held_impls(guest)
     guest = "".join(line for line in guest.splitlines(keepends=True)
                     if not names_added_provider(line))
-    return guest, added
+    return guest, added | added_providers
 
 
 def records_in_order(guest):
@@ -1020,7 +1039,7 @@ def explained_additions(base_dir, head_dir, diffs, base_root, head_root, base_re
             roles = Path(head_root) / "crates/horizon-mod-vocab/src/wire/traits"
             existing = handlers_taken_by_calls(base, set(HOST_IMPORT.findall(base)))
             taken.update(name for name in existing if (roles / f"{name}.export").is_file())
-        head, handlers = guest_wire_without_handlers(head, base, taken)
+        head, handlers = guest_wire_without_handlers(head, base, taken, registered_provider_forms(head_root))
         head, base, calls = guest_wire_without_calls(head, base)
         if head is None:
             return nothing

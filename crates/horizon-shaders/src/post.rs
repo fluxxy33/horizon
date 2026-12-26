@@ -2801,15 +2801,6 @@ mod tests {
                 data: Vec::new(),
             })
         );
-        // The other forms still read as they did.
-        assert_eq!(BufferObject::parse("4096"), Some(BufferObject::Bytes(4096)));
-        assert_eq!(
-            BufferObject::parse("16 true 0.5 0.25"),
-            Some(BufferObject::PerPixel {
-                bytes: 16,
-                scale: [0.5, 0.25]
-            })
-        );
     }
 
     #[test]

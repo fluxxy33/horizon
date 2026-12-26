@@ -2185,7 +2185,7 @@ impl Game<'_> {
             .and_then(horizon_client::item_data::stack_from_hover)
             .filter(|s| self.items().get(&s.item).is_some())
         {
-            self.draw_stack_tooltip(batch, &stack, at.0, at.1);
+            self.draw_unsplit_stack_tooltip(batch, &stack, at.0, at.1);
         } else if let Some(entity) = style
             .hover_entity
             .as_deref()
@@ -2293,6 +2293,14 @@ impl Game<'_> {
             self.world.end_clock,
             &self.ui.command_clocks,
         )
+    }
+    /// Every clock this world has met with its total, for a loot roll's `time_check`.
+    pub(in crate::game) fn loot_clocks(&self) -> Vec<(String, i64)> {
+        [self.active_clock(), "minecraft:the_end"]
+            .into_iter()
+            .chain(self.ui.command_clocks.keys().map(String::as_str))
+            .map(|clock| (clock.to_owned(), self.command_clock_time(clock)))
+            .collect()
     }
     /// The named clock's total the sky samples a timeline on: a remote
     /// client's `ClientClockManager` total, else the integrated server's.

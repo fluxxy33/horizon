@@ -1295,7 +1295,6 @@ fn reset_frames_register_focus_and_dispatch_through_the_title() {
             let logical = (size[0] as f32, size[1] as f32);
             (batch.width, batch.height) = logical;
             assert_eq!(batch.scale, 1.0);
-            assert_eq!((batch.width, batch.height), logical);
             // Title.draw begins the narration screen and records the real controls.
             title.draw(&atlas, &mut batch, (-1.0, -1.0), true, &mut |_, _| {});
             frame += 1;

@@ -714,6 +714,9 @@ def mod_features(crates):
 # they are #[ignore]d and run here only when one of these changes.
 CONTENT_ROOT = ("crates/horizon-client/src/mod_content", "crates/horizon-client-render/src/assets.rs", "crates/horizon-items/",
                 "crates/horizon-mod-package/", "crates/horizon-assets/")
+# As ci.yml's verify-test: horizon-client's daily tests, which no step here runs, are type-checked but not built
+# (crates/horizon-test-macros). The parity harnesses run some of them, so that step builds them.
+SKIP_DAILY = "HORIZON_SKIP_DAILY_TESTS"
 CONTENT_ROOT_TESTS = "cargo test --locked -p horizon-client-lib --lib mod_content::tests:: -- --ignored"
 
 # holder::tests spawns target/<profile>/examples/holder_actor beside its test binary.
@@ -1091,7 +1094,7 @@ def run_script(steps, host, verbose, processes=None):
         if batch:
             run_script(batch, host, verbose, processes)
         return
-    parts = [HOST_SETUP.get(host, ""), "set +e"]
+    parts = [HOST_SETUP.get(host, ""), "set +e", f"export {SKIP_DAILY}=1"]
     first_clippy = True
     for index, step in enumerate(steps):
         if step.name.endswith("clippy") and first_clippy:
@@ -1100,6 +1103,8 @@ def run_script(steps, host, verbose, processes=None):
                          f'*) printf \'%s\\n\' {shlex.quote("@@pr_ready:hint:" + CLIPPY_CACHE_HINT)} ;; esac')
         clear = summary = ""
         command = step.command
+        if step.name == "Parity":
+            command = f"export {SKIP_DAILY}=0\n{command}"
         if getattr(step, "timings", False):
             # Clear Cargo's report first so only this step's own report is summarised (tools/parity.py does the
             # same), then keep a per-step copy and report its slowest units back between the step's markers.
@@ -1195,6 +1200,10 @@ def run_windows(steps, verbose, environment=None, processes=None):
         cwd = ROOT
         env = (os.environ if environment is None else environment).copy()
         env["PYTHONUTF8"] = "1"
+        if step.name == "Parity":
+            env[SKIP_DAILY] = "0"
+        else:
+            env[SKIP_DAILY] = "1"
         if command and command[0].startswith("CARGO_BUILD_JOBS="):  # the shell form, with no shell to read it
             command.pop(0)
             env.setdefault("CARGO_BUILD_JOBS", "4")
@@ -1333,7 +1342,19 @@ def finish(step, verbose):
     elif step.status == "fail":
         step.detail = (step.summary(step.output) if step.summary else "") or step.detail or "failed"
         if not verbose and step.output:
-            print("".join(step.output.splitlines(keepends=True)[-40:]), end="", file=sys.stderr)
+            lines = step.output.splitlines(keepends=True)
+            tail = 40
+            if step.name == "Python tests" and len(lines) > tail:
+                # unittest puts the case name before the traceback. Keep clipped
+                # headers, but don't repeat ones already visible in the tail.
+                headers = [line for i, line in enumerate(lines[:-tail])
+                           if i and lines[i - 1].startswith("===")
+                           and line.startswith(("FAIL: ", "ERROR: ", "UNEXPECTED SUCCESS: "))]
+                limit = 8
+                sys.stderr.writelines(headers[:limit])
+                if len(headers) > limit:
+                    print(f"... {len(headers) - limit} more test cases (use --verbose)", file=sys.stderr)
+            print("".join(lines[-tail:]), end="", file=sys.stderr)
     took = f" ({duration(step.seconds)})" if step.seconds is not None else ""
     print(f"  {step.name}: {step.status}{took}", file=sys.stderr, flush=True)
 

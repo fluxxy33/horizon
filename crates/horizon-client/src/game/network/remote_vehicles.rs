@@ -1304,24 +1304,17 @@ fn generic_player_seat(at: glam::DVec3, before: glam::DVec3, scale: f32) -> (Vec
 #[cfg(test)]
 mod tests {
     #[test]
-    fn local_player_on_block_display_and_interaction() {
-        for kind in ["minecraft:block_display", "minecraft:interaction"] {
-            let at = glam::DVec3::new(10.5, -59.5, 0.5);
-            let before = glam::DVec3::new(10.0, -59.0, 0.5);
-            let (seat, previous) = super::generic_player_seat(at, before, 1.0);
-            assert_eq!(
-                seat,
-                horizon_core::geometry::Vec3::new(10.5, -60.1, 0.5),
-                "{kind}"
-            );
-            assert_eq!(
-                previous,
-                horizon_core::geometry::Vec3::new(10.0, -59.6, 0.5),
-                "{kind}"
-            );
-            let (scaled, _) = super::generic_player_seat(at, before, 2.0);
-            assert_eq!(scaled.y, -60.7, "{kind}");
-        }
+    fn generic_player_seat_offsets_both_positions_and_scales() {
+        let at = glam::DVec3::new(10.5, -59.5, 0.5);
+        let before = glam::DVec3::new(10.0, -59.0, 0.5);
+        let (seat, previous) = super::generic_player_seat(at, before, 1.0);
+        assert_eq!(seat, horizon_core::geometry::Vec3::new(10.5, -60.1, 0.5));
+        assert_eq!(
+            previous,
+            horizon_core::geometry::Vec3::new(10.0, -59.6, 0.5)
+        );
+        let (scaled, _) = super::generic_player_seat(at, before, 2.0);
+        assert_eq!(scaled.y, -60.7);
     }
 
     use super::*;

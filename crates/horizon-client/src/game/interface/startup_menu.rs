@@ -515,6 +515,7 @@ pub(super) fn spawn_loader(
                     let prepared = root.prepared().to_path_buf();
                     super::resource_load::load_resources_with_source(
                         root,
+                        Some(&mod_sources),
                         super::pack_finders::data_packs(&mod_sources),
                         world.as_deref(),
                         &vanilla_root,

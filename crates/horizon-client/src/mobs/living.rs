@@ -3141,8 +3141,6 @@ mod tests {
         assert_eq!(eye_probe_cell(previous, position, eye, 0.0), [0, 65, 0]);
         assert_eq!(eye_probe_cell(previous, position, eye, 0.5), [1, 65, 0]);
         assert_eq!(eye_probe_cell(previous, position, eye, 1.0), [1, 65, 0]);
-        // The old probe was the tick's own position on every frame.
-        assert_eq!(position.x.floor_i32(), 1);
         // Falling a block: the eye is at 71.62 at the start of the frame and
         // 70.62 at its end.
         let (previous, position) = (Vec3::new(0.5, 70.0, 0.5), Vec3::new(0.5, 69.0, 0.5));

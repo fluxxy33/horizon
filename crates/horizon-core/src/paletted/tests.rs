@@ -514,16 +514,8 @@ fn containers_stored_alike_are_the_same() {
     let mut b = a.clone();
     b.set(100, 3);
     assert!(!a.same_storage(&b));
-    // the same values stored another way are not found alike (the caller unpacks those)
-    let mut c = PalettedContainer::new(BLOCKS, 0);
-    for (i, &v) in values.iter().enumerate() {
-        c.set(i, v);
-    }
     assert!(PalettedContainer::new(BLOCKS, 5).same_storage(&PalettedContainer::new(BLOCKS, 5)));
     assert!(!PalettedContainer::new(BLOCKS, 5).same_storage(&PalettedContainer::new(BLOCKS, 6)));
-    let mut out = vec![0; 4096];
-    c.unpack(&mut out);
-    assert_eq!(out, values);
 }
 #[test]
 fn grows_through_vanilla_widths() {

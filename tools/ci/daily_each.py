@@ -52,6 +52,8 @@ def build(package, dest):
     """`package`'s library tests as one program at `dest`; the exit status of the build."""
     built = subprocess.run(["cargo", "test", "--locked", "-p", package, "--lib", "--no-run",
                             "--message-format=json-render-diagnostics"],
+                           # Never a build without the daily tests, whatever the caller's environment says.
+                           env={**os.environ, "HORIZON_SKIP_DAILY_TESTS": "0"},
                            stdout=subprocess.PIPE, text=True, cwd=ROOT)
     if built.returncode:
         return built.returncode

@@ -194,6 +194,8 @@ impl Game<'_> {
                 // Entity.baseTick's clocks (hurtTime, invulnerableTime) run too.
                 player.health.advance_clock();
                 let _ = player.peaceful_regeneration(&game.loop_context, rules);
+                // LivingEntity.tick: refreshDirtyAttributes, after aiStep.
+                let _ = player.refresh_attributes();
                 let _ = player.food_tick(
                     &game.loop_context,
                     crate::game::entity::damage_level_of!(game),
@@ -467,6 +469,9 @@ impl Game<'_> {
             // ends with updatePlayerPose — or, for a passenger, the rideTick
             // path that clears a swim (arismoko/horizon#4509 / arismoko/horizon#3308).
             let _ = if riding {
+                // Entity.rideTick runs the passenger's whole tick, its
+                // refreshDirtyAttributes too.
+                let _ = w.player.refresh_attributes();
                 w.passenger_pose_tick()
             } else {
                 w.server_player_pose_tick()

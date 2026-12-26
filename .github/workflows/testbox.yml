@@ -74,7 +74,9 @@ jobs:
       - name: Make stable the default toolchain
         run: rustup default stable
       # verify-test's disk: the same runner size, checkout path, toolchain setup, target folder and rustflags (the mold
-      # flags below), so `cargo test --workspace --lib --bins --tests` here rebuilds only what the session changed.
+      # flags below), so `cargo test --workspace --lib --bins --tests` here rebuilds only what the session changed,
+      # and horizon-client's unit tests once, with their daily ones. The variable that pr_ready.py sets reuses
+      # those too (docs/ci-runners.md, "The daily tests").
       - name: Mount main's Cargo build folder, never saved
         uses: useblacksmith/stickydisk@3f6be1451e3cad893b778bc93495c80452a5da26 # v1.7.2
         with:

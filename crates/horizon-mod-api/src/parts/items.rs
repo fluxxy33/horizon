@@ -900,6 +900,197 @@ pub mod tests {
         set_hand(&mut player, stack("minecraft:stone", 1, 0));
         let host: &mut dyn ServerHost = &mut player;
         assert!(HAND.capability(host, &ITEM_ITEMS).is_none());
+        assert!(HAND.capability(host, &ITEM_STORAGE).is_none());
+    }
+
+    /// A marker store: 999 sticks, so a lookup can tell it from wrapped slots.
+    #[cfg(test)]
+    struct Disk;
+    #[cfg(test)]
+    impl ItemStorage for Disk {
+        fn amount(
+            &self,
+            _: &mut dyn ServerHost,
+            resource: &ItemResource,
+        ) -> Result<u64, StorageError> {
+            Ok(if resource.matches(&stick()) { 999 } else { 0 })
+        }
+        fn space_for(
+            &self,
+            _: &mut dyn ServerHost,
+            _: &ItemResource,
+        ) -> Result<u64, StorageError> {
+            Ok(0)
+        }
+        fn insert(
+            &self,
+            _: &mut dyn ServerHost,
+            _: &Transaction,
+            _: &ItemResource,
+            _: u64,
+        ) -> u64 {
+            0
+        }
+        fn extract(
+            &self,
+            _: &mut dyn ServerHost,
+            _: &Transaction,
+            _: &ItemResource,
+            _: u64,
+        ) -> u64 {
+            0
+        }
+        fn page(
+            &self,
+            _: &mut dyn ServerHost,
+            _: u64,
+            page: &mut StoragePage,
+        ) -> Result<Option<u64>, StorageError> {
+            page.clear();
+            page.push(ItemResource::of(&stick()), 999);
+            Ok(None)
+        }
+    }
+
+    #[cfg(test)]
+    struct SlotlessStore;
+    #[mod_api::__subscriptions]
+    #[cfg(test)]
+    impl Hooks for SlotlessStore {
+        fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+            r.item_capability(&ITEM_STORAGE, "test:cell", |_, _| {
+                Some(Box::new(Disk) as Box<dyn ItemStorage>)
+            });
+        }
+    }
+
+    #[cfg(test)]
+    struct AfterGamePouchStore;
+    #[mod_api::__subscriptions]
+    #[cfg(test)]
+    impl Hooks for AfterGamePouchStore {
+        fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+            r.item_capability(&ITEM_STORAGE, "test:pouch", |_, _| {
+                Some(Box::new(Disk) as Box<dyn ItemStorage>)
+            });
+        }
+    }
+
+    #[cfg(test)]
+    struct BeforeGamePouchStore;
+    #[mod_api::__subscriptions]
+    #[cfg(test)]
+    impl Hooks for BeforeGamePouchStore {
+        fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+            r.item_capability_before_game(&ITEM_STORAGE, "test:pouch", |_, _| {
+                Some(Box::new(Disk) as Box<dyn ItemStorage>)
+            });
+        }
+    }
+
+    #[cfg(test)]
+    fn install_store_mods(extra: ModEntry) {
+        let mods: crate::Mods = vec![ModEntry::new("doubler", Box::new(Doubler)), extra].into();
+        crate::__private::install(mods.clone());
+        install_parts(&mods, &crate::parts::tests::rule_schema(), |_| false).unwrap();
+        fixture_item_key("minecraft:stick");
+        mark_game_thread();
+    }
+
+    #[test]
+    fn item_storage_wraps_item_items_slots_and_moves_by_kind() {
+        install_parts(&[], &crate::parts::tests::rule_schema(), |_| false).unwrap();
+        game_thread();
+        let mut player = player_world(Some(stack("test:case", 1, 103)));
+        player
+            .level
+            .block_entity([0, 64, 0])
+            .with_items(3);
+        let host: &mut dyn ServerHost = &mut player;
+        let storage = HAND.capability(host, &ITEM_STORAGE).unwrap();
+        let diamond = ItemResource::of(&stack("minecraft:diamond", 1, 0));
+        let sticks = ItemResource::of(&stick());
+        assert_eq!(storage.amount(host, &diamond), Ok(1));
+        assert_eq!(storage.amount(host, &sticks), Ok(3));
+        let mut page = StoragePage::new(8).unwrap();
+        assert_eq!(storage.page(host, 0, &mut page), Ok(None));
+        assert_eq!(
+            page.entries()
+                .iter()
+                .map(|(resource, amount)| (resource.clone(), *amount))
+                .collect::<Vec<_>>(),
+            vec![(diamond.clone(), 1), (sticks.clone(), 3)]
+        );
+        let aborted: Result<(), ()> = host.transaction(|host, tx| {
+            assert_eq!(storage.extract(host, tx, &sticks, 2), 2);
+            Err(())
+        });
+        assert!(aborted.is_err());
+        assert_eq!(main_hand(&player), Some(stack("test:case", 1, 103)));
+        let into = {
+            let level = player.level.level();
+            let host: &mut dyn ServerHost = &mut player;
+            level
+                .capability(host, &STORAGE, [0, 64, 0], None)
+                .unwrap()
+        };
+        let host: &mut dyn ServerHost = &mut player;
+        let from = HAND.capability(host, &ITEM_STORAGE).unwrap();
+        let moved = host.transaction(|host, tx| transfer(host, &from, &into, &sticks, 3, tx));
+        assert_eq!(moved, Ok(3));
+        assert_eq!(from.amount(host, &sticks), Ok(0));
+        assert_eq!(into.amount(host, &sticks), Ok(3));
+    }
+
+    #[test]
+    fn a_committed_item_storage_write_splits_one_from_a_stack() {
+        install_parts(&[], &crate::parts::tests::rule_schema(), |_| false).unwrap();
+        game_thread();
+        let mut player = player_world(Some(stack("test:case", 2, 105)));
+        let host: &mut dyn ServerHost = &mut player;
+        let storage = HAND.capability(host, &ITEM_STORAGE).unwrap();
+        let sticks = ItemResource::of(&stick());
+        let aborted: Result<(), ()> = host.transaction(|host, tx| {
+            assert_eq!(storage.extract(host, tx, &sticks, 2), 2);
+            Err(())
+        });
+        assert!(aborted.is_err());
+        assert_eq!(main_hand(&player), Some(stack("test:case", 2, 105)));
+        let host: &mut dyn ServerHost = &mut player;
+        let storage = HAND.capability(host, &ITEM_STORAGE).unwrap();
+        assert_eq!(
+            host.transaction(|host, tx| Ok::<_, ()>(storage.extract(host, tx, &sticks, 2))),
+            Ok(2)
+        );
+        assert_eq!(main_hand(&player), Some(stack("test:case", 1, 105)));
+        assert_eq!(player_of(&player).given, [stack("test:case", 1, 103)]);
+    }
+
+    #[test]
+    fn a_direct_item_storage_provider_is_reached_and_before_game_wins_over_slots() {
+        install_store_mods(ModEntry::new("slotless", Box::new(SlotlessStore)));
+        let mut player = player_world(Some(stack("test:cell", 1, 7)));
+        let host: &mut dyn ServerHost = &mut player;
+        let storage = HAND.capability(host, &ITEM_STORAGE).unwrap();
+        let sticks = ItemResource::of(&stick());
+        assert_eq!(storage.amount(host, &sticks), Ok(999));
+        assert!(HAND.capability(host, &ITEM_ITEMS).is_none());
+
+        install_store_mods(ModEntry::new("after", Box::new(AfterGamePouchStore)));
+        let mut player = player_world(Some(stack("test:pouch", 1, 4)));
+        let host: &mut dyn ServerHost = &mut player;
+        let storage = HAND.capability(host, &ITEM_STORAGE).unwrap();
+        assert_eq!(
+            storage.amount(host, &sticks),
+            Ok(4),
+            "the wrapped slots answer ahead of a later provider"
+        );
+
+        install_store_mods(ModEntry::new("before", Box::new(BeforeGamePouchStore)));
+        let mut player = player_world(Some(stack("test:pouch", 1, 4)));
+        let host: &mut dyn ServerHost = &mut player;
+        let storage = HAND.capability(host, &ITEM_STORAGE).unwrap();
+        assert_eq!(storage.amount(host, &sticks), Ok(999));
     }
 
     /// A mod's energy cell at `.0`: up to 1000, kept in the cell's own stack (its damage, for the

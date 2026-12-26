@@ -644,6 +644,17 @@ impl Game<'_> {
             return self.inventory_menu_slot_gives(name, slot);
         }
         let rules = self.native_menu_rules(menu, slot)?;
+        // The result slot of a crafting menu without a block is the mod's to fill, and a click on
+        // it the mod's to answer: the game has made no craft there to compare it with.
+        if self
+            .native_menu_guest(menu)
+            .and_then(|guest| guest.menu.as_ref())
+            .filter(|open| open.slots == Slots::Native)
+            .and_then(|open| open.mod_type?.crafting)
+            .is_some_and(|crafting| crafting.result == slot)
+        {
+            return Some(true);
+        }
         Some(rules.slot_gives(&self.menu_env(), slot))
     }
 
@@ -670,6 +681,10 @@ impl Game<'_> {
                 let kind = match entity.and_then(|e| machine_menu(e, open.mod_type)) {
                     Some((kind, _)) => kind,
                     None if name == Some("minecraft:shulker_box") => Kind::Shulker,
+                    // A mod's menu type has the slots it declares, not rows of nine.
+                    None if open.mod_type.is_some_and(|t| t.slots == open.size) => {
+                        Kind::Mod(open.mod_type?)
+                    }
                     None if open.size == 5 => Kind::Hopper,
                     None if open.size == 9 => Kind::Dispenser,
                     None => Kind::Chest(open.size / 9),

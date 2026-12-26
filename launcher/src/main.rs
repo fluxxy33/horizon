@@ -382,6 +382,8 @@ struct Launcher {
     /// The native update whose mods change with it: builds of its instance on its base use them.
     native_along: Option<native_build::Along>,
     disk_for: Vec<String>,
+    /// What the installed versions take together, a file they share counted once.
+    disk_total: u64,
     install_error: Option<(String, String)>,
     /// Import a game build (`build_import`, on the Versions page): whether one is being copied in,
     /// and why the last one failed.
@@ -509,6 +511,7 @@ struct Launcher {
     location_error: Option<String>,
     location_note: Option<String>,
     settings: Settings,
+    settings_baseline: Settings,
     /// The last failed settings write, kept across page changes until a save succeeds.
     settings_save_error: Option<String>,
     /// The Discord, sponsor and website links: built in until links.json on main has been read.

@@ -1143,6 +1143,7 @@ pub(super) mod tests {
     pub(in crate::game) use super::super::native_entity_refs::tests::with_game as with_base_game;
     use super::super::native_item_places::tests::{guest, open_to_lan};
     use super::*;
+    use horizon_client::containers::ModMenuType;
     use horizon_client::items::ItemStack;
     use horizon_client::lan::menu::Slots;
     use mod_api::{MenuReplace, MenuSlotBacking};
@@ -1338,6 +1339,127 @@ pub(super) mod tests {
         let guests = &mut game.lan.as_mut().unwrap().hub.guests;
         let index = guests.connection_index(1).unwrap();
         guests.update(index, edit);
+    }
+
+    /// Gives guest 1's open menu the type of a mod's menu with `slots` slots.
+    fn as_mod_menu(
+        game: &mut Game<'_>,
+        slots: usize,
+        crafting: Option<horizon_client::containers::ModCrafting>,
+    ) {
+        let kind: &'static ModMenuType = Box::leak(Box::new(ModMenuType {
+            id: "test:small",
+            slots,
+            data_slots: 0,
+            results: vec![],
+            inputs: vec![],
+            crafting,
+            links: None,
+            player_equipment: false,
+        }));
+        edit_guest(game, |guest| {
+            guest.native_menu = vec![None; slots];
+            let open = guest.menu.as_mut().unwrap();
+            (open.size, open.mod_type) = (slots, Some(kind));
+        });
+    }
+
+    /// Refuses stone in the menu's own first slot, and has a crafting recipe kind of its own.
+    struct Fussy;
+    #[mod_api::horizon_part]
+    impl mod_api::MenuPart for Fussy {
+        fn menu_slot_rules(
+            &self,
+            _: &dyn mod_api::Host,
+            event: &mut mod_api::MenuSlotRulesEvent<'_>,
+        ) {
+            if (event.container, event.slot) == (mod_api::MenuContainer::Main, 0) {
+                event.may_place = false;
+            }
+        }
+    }
+    impl mod_api::CraftingRecipeKind for Fussy {
+        type Value = ();
+        fn codec(&self) -> Option<mod_api::CraftingRecipeCodec<()>> {
+            Some(mod_api::CraftingRecipeCodec::wire())
+        }
+        fn decode(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn write(&self, _: &()) -> Result<String, String> {
+            Ok("{}".into())
+        }
+        fn matches(&self, _: &(), _: mod_api::CraftingGrid) -> bool {
+            false
+        }
+        fn assemble(&self, _: &(), _: mod_api::CraftingGrid) -> Option<mod_api::ItemStack> {
+            None
+        }
+    }
+    struct FussyMod;
+    #[mod_api::__subscriptions]
+    impl mod_api::Hooks for FussyMod {
+        fn register(&self, r: &mut dyn mod_api::Registrar, _: &mod_api::RegistrationContext) {
+            r.menu_part("minecraft:generic_9x3", Fussy);
+            r.register_crafting_recipe_serializer("fussy", Fussy);
+        }
+    }
+    fn with_fussy(test: impl FnOnce(&mut Game<'_>)) {
+        let mods: mod_api::Mods = vec![mod_api::ModEntry::new("fussy", Box::new(FussyMod))].into();
+        crate::game::api_values::install_parts(&mods).unwrap();
+        mod_platform::testing::with_mods(mods, || with_base_game(test));
+    }
+
+    /// `menu_slot_rules` is asked about the slot the click is on.
+    #[test]
+    #[ignore = "daily"]
+    fn a_mod_menu_of_one_slot_asks_its_part_about_that_slot() {
+        with_fussy(|game| {
+            let window = backpack_menu(game);
+            as_mod_menu(game, 1, None);
+            let menu = game.menu(123, window).unwrap();
+            let stone = ItemStack::new("minecraft:stone", 1);
+            assert_eq!(game.menu_slot_holds(menu, 0, &stone), Some(0));
+            assert_eq!(game.menu_slot_holds(menu, 1, &stone), Some(64));
+        });
+    }
+
+    /// The game makes no craft in a menu without a block, so it has none to refuse the result by.
+    #[test]
+    #[ignore = "daily"]
+    fn a_blockless_crafting_menu_gives_up_its_result() {
+        with_fussy(|game| {
+            let window = backpack_menu(game);
+            assert!(world_recipes!(game).has_mod_crafting());
+            let crafting = horizon_client::containers::ModCrafting {
+                grid: 0,
+                size: 1,
+                result: 1,
+            };
+            as_mod_menu(game, 2, Some(crafting));
+            edit_guest(game, |guest| {
+                guest.native_menu[1] = Some(ItemStack::new("minecraft:stone", 1));
+            });
+            let menu = game.menu(123, window).unwrap();
+            let stone = ItemStack::new("minecraft:stone", 1);
+            assert_eq!(game.menu_slot_gives(menu, 1), Some(true));
+            assert_eq!(game.menu_slot_holds(menu, 1, &stone), Some(0));
+        });
+    }
+
+    /// The slots after a mod menu's own are the player's, whatever number it declares.
+    #[test]
+    #[ignore = "daily"]
+    fn a_mod_menu_of_one_slot_ends_with_the_last_hotbar_slot() {
+        with_game(|game| {
+            let window = backpack_menu(game);
+            as_mod_menu(game, 1, None);
+            let menu = game.menu(123, window).unwrap();
+            let stone = ItemStack::new("minecraft:stone", 1);
+            assert_eq!(game.menu_slot_holds(menu, 0, &stone), Some(64));
+            assert_eq!(game.menu_slot_holds(menu, 36, &stone), Some(64));
+            assert_eq!(game.menu_slot_holds(menu, 37, &stone), None);
+        });
     }
 
     fn held_places(hand: Hand, slots: std::ops::Range<usize>) -> Vec<MenuSlotPlace> {

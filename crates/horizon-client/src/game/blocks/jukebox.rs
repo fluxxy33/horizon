@@ -863,7 +863,7 @@ mod jukebox_play_tests {
     /// A windowless game from the prepared resources with a jukebox at
     /// (0, 64, 0), a disc in hand and its song started, ticked `ticks` times:
     /// the game events it posted, in order. `None` without the resources.
-    fn playing(ticks: i32) -> Option<Vec<String>> {
+    fn recorded_ticks(ticks: i32, eject: bool) -> Option<Vec<String>> {
         use crate::game::{Audio, Game, Options, Progress, Settings, load_resources};
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES")?);
         let settings = Settings::default();
@@ -926,7 +926,18 @@ mod jukebox_play_tests {
                 .any(|line| line == "G 0,64,0 minecraft:block_change"),
             "using the jukebox must publish the insertion event: {insertion:?}"
         );
-        // Observe the ticking interval separately from the asserted insertion.
+        if eject {
+            crate::game::dispense_fixture::start_recording();
+            game.eject_record([0, 64, 0]);
+            let stopped = crate::game::dispense_fixture::stop_recording();
+            assert!(
+                stopped
+                    .iter()
+                    .any(|line| line == "G 0,64,0 minecraft:jukebox_stop_play"),
+                "{stopped:?}"
+            );
+        }
+        // Only observe ticks after insertion or ejection.
         crate::game::dispense_fixture::start_recording();
         for _ in 0..ticks {
             game.tick_jukebox((0, 64, 0));
@@ -941,7 +952,9 @@ mod jukebox_play_tests {
     #[test]
     #[ignore = "daily"]
     fn a_playing_jukebox_posts_jukebox_play_every_twenty_ticks() {
-        let Some(lines) = playing(41) else { return };
+        let Some(lines) = recorded_ticks(41, false) else {
+            return;
+        };
         let plays: Vec<&String> = lines
             .iter()
             .filter(|l| l.ends_with("minecraft:jukebox_play"))
@@ -964,15 +977,15 @@ mod jukebox_play_tests {
         );
     }
 
-    /// A jukebox whose song is stopped posts no play event: only the twenty
-    /// ticks of a playing song do. Its insert's `BLOCK_CHANGE` events are the
-    /// only ones there.
+    /// After ejection even the next two play intervals must be silent.
     #[test]
     #[ignore = "daily"]
     fn a_stopped_jukebox_posts_no_play_event() {
-        let Some(lines) = playing(0) else { return };
+        let Some(lines) = recorded_ticks(41, true) else {
+            return;
+        };
         assert!(
-            lines.iter().all(|l| l.ends_with("minecraft:block_change")),
+            !lines.iter().any(|l| l.ends_with("minecraft:jukebox_play")),
             "{lines:?}"
         );
     }

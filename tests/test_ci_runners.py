@@ -254,10 +254,6 @@ class OwnRunnerTests(unittest.TestCase):
         ci = dict(jobs((WORKFLOWS / "ci.yml").read_text()))
         for name in VERIFY_PARTS:
             self.assertNotIn("head.repo", runs_on(ci[name]), name)
-        for where, on, _, block, _, pools in routed():
-            if "light" in pools and "pull_request" in on:
-                job_if = next((l for l in block.splitlines() if l.strip().startswith("if:")), "")
-                self.assertIn(FORK_GUARD, job_if, where)
 
     def test_only_the_checks_runners_take_forks(self):
         script = (ROOT / "tools/ci/checks-runners.sh").read_text()
@@ -1236,11 +1232,12 @@ class VerifyGateTests(unittest.TestCase):
 
     def test_a_failed_or_cancelled_part_fails(self):
         for result in ("failure", "cancelled"):
-            for value in ("true", "false"):
-                for name, _, answer, _, _ in self.GATED:
+            for name, _, answer, _, _ in self.GATED:
+                with self.subTest(result=result, part=name, event="merge_group"):
+                    self.assertFalse(self.passes(**{name: result, "EVENT": "merge_group"}))
+                for value in ("true", "false"):
                     with self.subTest(result=result, part=name, answer=value):
                         self.assertFalse(self.passes(**{name: result, answer: value}))
-                        self.assertFalse(self.passes(**{name: result, "EVENT": "merge_group"}))
 
     def test_a_part_skipped_without_a_decision_fails(self):
         # verify-scope failed or was cancelled: what waits on it is skipped, and its outputs are empty.

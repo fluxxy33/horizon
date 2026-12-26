@@ -147,6 +147,17 @@ pub fn mark_read(e: &mut Tag) {
     }
 }
 
+/// Where Horizon saves the mobs that ride a mod's entity, beside its `Passengers`.
+pub const MOB_PASSENGERS: &str = "HorizonMobPassengers";
+
+/// Whether `v` is a saved entity of a type that is not vanilla's: only there is [`MOB_PASSENGERS`] a list of riders.
+fn is_mod_entity(v: &Tag) -> bool {
+    dynamic::as_str(v.get("id")).is_some_and(|id| {
+        let id = id.split_once(':');
+        id.is_some_and(|(namespace, _)| !matches!(namespace, "" | "minecraft"))
+    })
+}
+
 /// A passenger subtree in a snapshot would be cloned once per ancestor,
 /// retaining every descendant's payload at every depth: a long `Passengers`
 /// chain in a crafted template (or chunk) amplifies its largest payload by
@@ -154,10 +165,13 @@ pub fn mark_read(e: &mut Tag) {
 /// [`drop_typed`] (each passenger keeps its own snapshot for its fields), so
 /// the snapshot keeps the field but not the passenger payloads.
 fn strip_passenger_snapshots(v: &mut Tag) {
+    let mobs = is_mod_entity(v);
     match v {
         Tag::Compound(c) => {
-            if let Some(Tag::List(passengers)) = c.get_mut(&dynamic::key("Passengers")) {
-                passengers.clear();
+            for key in std::iter::once("Passengers").chain(mobs.then_some(MOB_PASSENGERS)) {
+                if let Some(Tag::List(passengers)) = c.get_mut(&dynamic::key(key)) {
+                    passengers.clear();
+                }
             }
             for value in c.values_mut() {
                 strip_passenger_snapshots(value);
