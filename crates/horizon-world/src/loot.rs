@@ -2729,11 +2729,17 @@ impl<'a, R: RandomSource> Context<'a, '_, R> {
                     {
                         continue;
                     }
-                    let value = level_value(&effect["effect"]["value"], *level);
-                    *chance = match effect["effect"]["type"].as_str().unwrap_or("") {
-                        "minecraft:add" => *chance + value,
-                        "minecraft:multiply" => *chance * value,
-                        "minecraft:set" => value,
+                    let effect = &effect["effect"];
+                    let read = |field: &str| level_value(&effect[field], *level);
+                    *chance = match effect["type"].as_str().unwrap_or("") {
+                        "minecraft:add" => *chance + read("value"),
+                        "minecraft:multiply" => *chance * read("factor"),
+                        "minecraft:exponential" => {
+                            let (base, exponent) = (read("base"), read("exponent"));
+                            let factor = horizon_core::jmath::pow(base.into(), exponent.into());
+                            (f64::from(*chance) * factor) as f32
+                        }
+                        "minecraft:set" => read("value"),
                         _ => *chance,
                     };
                 }
@@ -7714,6 +7720,17 @@ mod damage_context_tests {
                            "amount":{"type":"minecraft:linear","base":0.0,"per_level_above_first":0.5}}}}
                     ]}}"#,
             ),
+            (
+                "data/minecraft/enchantment/test_scale.json",
+                r#"{"supported_items":"minecraft:diamond_sword","max_level":3,
+                    "slots":["mainhand"],
+                    "effects":{"minecraft:equipment_drops":[
+                      {"effect":{"type":"minecraft:multiply","factor":0.5},"enchanted":"victim"},
+                      {"effect":{"type":"minecraft:exponential","base":0.5,
+                         "exponent":{"type":"minecraft:linear","base":1.0,"per_level_above_first":1.0}},
+                       "enchanted":"victim"}
+                    ]}}"#,
+            ),
         ];
         for (name, text) in files {
             let path = root.join(name);
@@ -7763,6 +7780,16 @@ mod damage_context_tests {
         assert_eq!(chance(&data, Some([0.5, 64.0, 0.5])), 0.75);
         assert_eq!(chance(&data, Some([0.5, 0.0, 0.5])), 0.25);
         assert_eq!(chance(&data, None), 0.25);
+        // Halved by `multiply`, then times 0.5 to the power of the level.
+        let mut sword = LootStack::new("minecraft:diamond_sword");
+        sword.enchantments = vec![("minecraft:test_scale".to_owned(), 2)];
+        let mut zombie = LootEntity::new("minecraft:zombie");
+        zombie.equipment = vec![("mainhand".to_owned(), sword)];
+        let params = EntityLootParams {
+            this: zombie,
+            ..Default::default()
+        };
+        assert_eq!(data.equipment_drop_chance(&params, 1.0), 0.125);
     }
 
     /// A `time_check` bound of `enchantment_level` in an equipment-drop
