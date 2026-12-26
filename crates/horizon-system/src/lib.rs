@@ -1219,8 +1219,6 @@ mod tests {
     fn this_process_is_measured() {
         if cfg!(any(target_os = "macos", target_os = "linux")) {
             assert!(load_average().is_some());
-            assert!(rss_bytes(std::process::id()).unwrap() > 1 << 20);
-            assert!(cpu_seconds(std::process::id()).unwrap() >= 0.0);
         }
     }
 

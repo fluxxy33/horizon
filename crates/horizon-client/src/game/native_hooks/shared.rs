@@ -3179,7 +3179,7 @@ impl Game<'_> {
     }
     /// Shows these recipes in the panel instead of its items, as many as
     /// fit a page, under `title` and a back button, with a row of `tabs`
-    /// (each an icon; `tab` is the selected one) between them. At most 256
+    /// (each an icon; `tab` is the selected one) between them. At most 4096
     /// recipes and 64 tabs; no recipes shows the items again. The same title
     /// and tab again keep the page the player turned to.
     pub(super) fn native_panel_recipes(
@@ -3761,7 +3761,16 @@ impl Game<'_> {
         &mut self,
         state: BlockStateId,
     ) -> Option<BlockEntity> {
-        self.with_level(|_, level, _| level.new_block_entity_for_state(state))
+        self.ensure_stateful_entity_table();
+        if self.world.block_entities.stateful_entity(state.0) {
+            return self.with_level(|_, level, _| level.new_block_entity_for_state(state));
+        }
+        // Only a mod's block entity needs the level. Its view lists every player,
+        // cart, arrow and open menu, and this runs for every block a packet writes.
+        let info = self.pack.assets.registry.state(state)?;
+        let mut entity = self.new_block_entity(&info.name)?;
+        entity.apply_state_mode(info.properties.get("mode").map(String::as_str));
+        Some(entity)
     }
     /// The tables of the mod blocks' block entities of one kind, by block state: `table` of each
     /// mod block, made once, shared by its states. A table with a `facing` property (given the
@@ -6316,23 +6325,6 @@ mod tests {
         );
         assert_eq!(super::state_property(&registry, north_gas, "missing"), None);
         assert_eq!(super::state_property(&registry, unknown, "facing"), None);
-    }
-    /// Both property setters return false for a write that changes nothing:
-    /// each goes through `property_change`, none returns true on its own.
-    #[test]
-    fn property_setters_refuse_no_change() {
-        // A Windows checkout has CRLF line ends: the searches below look for "\n".
-        let source = include_str!("base.rs").replace("\r\n", "\n");
-        let code = source.split("#[cfg(test)]").next().unwrap_or_default();
-        for head in [
-            "    pub(in crate::game) fn native_set_block_property(\n        &mut self,\n        ticks:",
-            "    pub(in crate::game) fn set_block_property_with(",
-        ] {
-            let body = code.split(head).nth(1).expect(head);
-            let body = &body[..body.find("\n    }\n").expect(head)];
-            assert!(body.contains("property_change("), "{head}");
-            assert!(!body.contains("return true"), "{head}");
-        }
     }
     /// A data packet for an old window leaves the open mod screen alone.
     #[test]

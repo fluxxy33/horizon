@@ -597,7 +597,7 @@ impl Game<'_> {
     /// `FluidState`'s registered name and properties at `pos`: vanilla water
     /// and lava share one holder with `source` and `level`; modded fluids keep
     /// their kind name and `falling`.
-    fn fluid_state(&self, pos: [i32; 3]) -> (String, Vec<(&'static str, String)>) {
+    pub(super) fn fluid_state(&self, pos: [i32; 3]) -> (String, Vec<(&'static str, String)>) {
         use horizon_client::blocks::Fluid;
         let f = self
             .res

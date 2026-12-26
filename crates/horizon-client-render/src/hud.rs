@@ -5754,10 +5754,8 @@ mod tests {
     }
 
     #[test]
-    fn clipping_in_place_is_faster_than_taking_every_quad_out() {
-        use std::time::Instant;
+    fn clipping_in_place_preserves_every_vertex_inside_the_clip() {
         const QUADS: usize = 4000;
-        const RUNS: usize = 11;
         let vertex = |x: f32, y: f32| HudVertex {
             pos: [x, y],
             uv: [0.0, 0.0],
@@ -5788,36 +5786,6 @@ mod tests {
         left.clip_since(0, 0.0, 0.0, 100.0, 100.0);
         clip_by_copy(&mut right, 0, 0.0, 0.0, 100.0, 100.0);
         assert_eq!(bytes(&left), bytes(&right));
-        let mut inplace = Vec::new();
-        let mut copied = Vec::new();
-        for _ in 0..RUNS {
-            let mut batch = fill();
-            let start = Instant::now();
-            batch.clip_since(0, 0.0, 0.0, 100.0, 100.0);
-            inplace.push(start.elapsed().as_nanos());
-            let mut batch = fill();
-            let start = Instant::now();
-            clip_by_copy(&mut batch, 0, 0.0, 0.0, 100.0, 100.0);
-            copied.push(start.elapsed().as_nanos());
-        }
-        inplace.sort_unstable();
-        copied.sort_unstable();
-        let med = |s: &[u128]| s[s.len() / 2];
-        let p95 = |s: &[u128]| s[((s.len() as f64) * 0.95).ceil() as usize - 1];
-        let report = format!(
-            "scene quads={QUADS} all inside a 100x100 clip, runs={RUNS}\n\
-             copy_ns median={} p95={} worst={}\n\
-             inplace_ns median={} p95={} worst={}\n",
-            med(&copied),
-            p95(&copied),
-            copied[copied.len() - 1],
-            med(&inplace),
-            p95(&inplace),
-            inplace[inplace.len() - 1],
-        );
-        std::fs::write(std::env::temp_dir().join("hz-measure-hud.txt"), &report).unwrap();
-        println!("{report}");
-        // Keep the exact workload/output gate independent of host scheduling.
         assert_eq!(left.vertices.len(), QUADS * 6);
     }
 

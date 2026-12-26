@@ -1688,9 +1688,20 @@ impl ResolvedSources {
         overlay: &PackOverlay,
         context: &horizon_world::native_load_context::LoadContext,
     ) -> Result<Self> {
+        Self::load_checked(root, overlay, context, Default::default())
+    }
+
+    /// Initial load reuses the mod recipes already read and checked for this overlay.
+    pub fn load_checked(
+        root: &Path,
+        overlay: &PackOverlay,
+        context: &horizon_world::native_load_context::LoadContext,
+        checked: horizon_items::recipe_sources::CheckedRecipes,
+    ) -> Result<Self> {
         let context = context.with_fluid_tags(horizon_items::items::fluid_tag_list(root, overlay)?);
         let mut errors = Vec::new();
-        let mut files = horizon_items::recipe_sources::collect_sources(root, overlay, &mut errors)?;
+        let mut files =
+            horizon_items::recipe_sources::collect_checked(root, overlay, &mut errors, checked)?;
         files.retain(|(name, file)| {
             let Some(kind) = file["type"].as_str() else {
                 errors.push(format!(

@@ -1062,6 +1062,8 @@ fn creative_component_round_trips() {
         r#"{title:"",author:"",generation:3,resolved:1b,pages:[]}"#,
         r#"{title:{raw:""},author:"",generation:3,resolved:1b}"#,
     );
+    let filtered = r#"{title:{raw:"Guide",filtered:"G"},author:"Steve",pages:[{raw:"one"},{raw:"two",filtered:"2"}]}"#;
+    check("written_book_content", filtered, filtered);
     let mut bad_book = Stack::new(1, 1);
     bad_book.added.push((
         component::WRITTEN_BOOK_CONTENT,

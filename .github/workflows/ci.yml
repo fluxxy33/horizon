@@ -488,6 +488,11 @@ jobs:
         run: timeout -k 5 10 tools/ci/load_probe.sh || echo "The load probe did not run"
   verify-test:
     name: verify (Rust tests)
+    env:
+      # horizon-client's daily tests are type-checked but not built: this job never runs them, and building them made its
+      # largest rustc process much larger. daily-tests.yml builds and runs them. For the whole job, so its cargo runs
+      # share one build.
+      HORIZON_SKIP_DAILY_TESTS: "1"
     outputs:
       wgpu_hal: ${{ steps.wgpu_hal.outcome }}
     needs: verify-scope
@@ -496,6 +501,8 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Did the merge queue already verify this commit?
         id: queued
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -513,11 +520,13 @@ jobs:
       - name: Install Rust toolchain, the ALSA and udev headers the client links against, and the mold linker
         env:
           HOSTED: ${{ startsWith(runner.name, 'blacksmith-') }}
+          # The workspace builds once. A one-job cache adds no reuse and its wrapper
+          # buffers the metadata notification Cargo uses to start dependent crates.
+          SCCACHE_SHARED_ONLY: "1"
         run: tools/ci/install_rust.sh libasound2-dev libudev-dev mold
       # As in verify-tree: a default toolchain and no GPU, so a part doesn't depend on which pool took it.
       - name: Our runners as GitHub's (a default Rust toolchain, no GPU)
         run: |
-          rustup toolchain install stable --profile minimal --component rustfmt --component clippy
           rustup default stable
           echo "WGPU_BACKEND=dx12" >> "$GITHUB_ENV"
       - name: Mount the build folder
@@ -628,7 +637,7 @@ jobs:
   # step of verify-test it came after the tests and added ~2.5 min to every pull request that touches game/). Like
   # verify-test it runs on every event, because only main's pushes and the merge queue save a build folder's disk:
   # there it only warms the folder (below), and pull requests compare. It needs the history for HEAD^1, so the
-  # checkout is whole, as the other parts'.
+  # checkout includes history for published SDK tags as well.
   verify-mod-api:
     name: verify (mod API)
     needs: verify-scope
@@ -646,6 +655,7 @@ jobs:
       - name: Install Rust toolchain, the ALSA and udev headers the client links against, and the mold linker
         env:
           HOSTED: ${{ startsWith(runner.name, 'blacksmith-') }}
+          SCCACHE_SHARED_ONLY: "1"
         run: tools/ci/install_rust.sh libasound2-dev libudev-dev mold
       - name: Our runners as GitHub's (a default Rust toolchain)
         run: rustup default stable
@@ -687,8 +697,12 @@ jobs:
             cargo build --locked -p horizon-mod-api-gen --example hook_snapshot
           fi
           cargo build --locked -p horizon-mod-api --example wire_layouts
-      # The builds above must pass; keeping, uploading and fetching their results need not: a failure only costs pull
-      # requests the time of building the base, and must not hold up the merge queue.
+      # Only the generator and layout builds above are required here. The PR builds the
+      # surface tool again, so a failed prebuild must not block the merge queue.
+      - name: Warm the surface tool on disks pull requests reuse
+        if: github.event_name != 'pull_request' && env.SAVE_BUILD_DISK == 'true' && startsWith(runner.name, 'blacksmith-')
+        continue-on-error: true
+        run: cargo build --locked --quiet -p horizon-stage --bin horizon-stage
       - name: Keep this commit's compiled layouts, and stage both results
         id: stage
         if: github.event_name != 'pull_request' && env.SAVE_BUILD_DISK == 'true' && startsWith(runner.name, 'blacksmith-')
@@ -728,7 +742,7 @@ jobs:
       # tools/ci/surface.toml's gate on, a breaking change that no new note in crates/horizon-mod-vocab/changes/ names
       # fails, and so does a change that makes the game refuse wasm mods built before it: a changed wire layout of a
       # type that crosses, or an argument added to a hook (the check above compares the generated text, which
-      # shows neither). horizon-stage is built from the package and profile the check built hook_snapshot from. The
+      # shows neither). The head builds horizon-stage with the same profile as the warm step above. The
       # compiled layouts of HEAD^1 come from the store main's pushes and the merge queue fill, or are built by checking
       # it out here, with its own wire_layouts example, and then this commit again. A base without the example is compared by source alone,
       # with a warning.
@@ -746,7 +760,7 @@ jobs:
         continue-on-error: true
         run: timeout -k 5 10 tools/ci/load_probe.sh || echo "The load probe did not run"
   # A native and a real wasm mod sharing capabilities (crates/horizon-mod-wasm/tests/extension_pair.rs): it needs
-  # `cargo horizon-mod` and a wasm mod with its own std, built one after the other. As a phase of verify-test those
+  # `cargo horizon-mod` and a wasm mod with its own std. As a phase of verify-test those
   # builds went on for four minutes after every other test had finished, in the merge queue too (2026-12-24). The queue
   # skips this part, as it skips native-clippy; pull requests use rust_changes.py's separate `extension_pair` selector.
   # Main pushes and try runs always include it.
@@ -763,6 +777,7 @@ jobs:
       - name: Install Rust toolchain, the ALSA and udev headers the client links against, and the mold linker
         env:
           HOSTED: ${{ startsWith(runner.name, 'blacksmith-') }}
+          SCCACHE_SHARED_ONLY: "1"
         run: tools/ci/install_rust.sh libasound2-dev libudev-dev mold
       - name: Our runners as GitHub's (a default Rust toolchain)
         run: rustup default stable

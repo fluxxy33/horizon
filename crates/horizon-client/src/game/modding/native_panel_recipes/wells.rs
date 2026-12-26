@@ -168,6 +168,14 @@ impl ExtraWell {
         }
     }
 
+    /// The fluid this extra well shows, for `PanelEvent::KeyOverFluid`.
+    pub(super) fn pointed_fluid(&self) -> Option<mod_api::FluidStack> {
+        match &self.icon {
+            ExtraWellIcon::Fluid { stack, .. } => Some(stack.clone()),
+            _ => None,
+        }
+    }
+
     pub(super) fn tooltip_value(&self) -> Option<BrowserTooltip> {
         if !self.tooltip.is_empty() {
             return Some(BrowserTooltip::Lines(self.tooltip.clone()));

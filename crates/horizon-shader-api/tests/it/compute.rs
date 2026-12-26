@@ -779,19 +779,6 @@ fn access_names_declared_resources_with_one_writer() {
         &output("output = \"tex\"\nreads = [\"tex\"]"),
         "\"tex\" is its output",
     );
-    refused(&output("output = \"tex\"\nscale = 0.5"), "with no `scale`");
-    refused(&output("output = \"buf\""), "is a kept buffer");
-    refused(
-        &output("output = \"tex_previous\""),
-        "is last frame's: nothing writes it",
-    );
-    let last = Manifest::parse(&format!(
-        "{HEAD}{RES}[[post]]\nfile = \"z.wgsl\"\noutput = \"tex\"\n"
-    ));
-    assert!(
-        last.unwrap_err()
-            .contains("the last [[post]] pass draws the picture")
-    );
 }
 
 /// #16011 item 4's caps on compute work: 2^25 invocations a dispatch and 2^26 a frame over

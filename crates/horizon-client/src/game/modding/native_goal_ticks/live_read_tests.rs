@@ -98,6 +98,69 @@ fn scoped_host_living_baby_goes_by_the_type_as_well_as_the_age() {
 
 #[test]
 #[ignore = "daily"]
+fn scoped_host_reads_follow_the_types_that_answer_for_themselves() {
+    with_game(|game| {
+        let mob = |kind: &str| Mob::new(9001, game.res.mob_types()[kind].clone(), Vec3::ZERO, 0.0);
+        let mut other = mob("minecraft:zombie");
+        other.id = 9002;
+        let live = OneMob(&other);
+        let mut world = game.mob_world_base(&[]);
+        world.goal_host = Some(game);
+        world.live_mobs = Some(&live);
+        let reads = |mut actor: Mob| {
+            let context = GoalCx {
+                m: &mut actor,
+                w: &world,
+                host: game,
+                blows: None,
+            };
+            let own = context.mob_handle().living();
+            let target = context.lookup_entity(9002).unwrap();
+            [
+                own.is_sleeping(&context),
+                own.is_climbing(&context),
+                own.has_line_of_sight(&context, target),
+                own.can_breathe_underwater(&context),
+            ]
+            .map(Option::unwrap)
+        };
+        assert_eq!(reads(mob("minecraft:fox")), [false, false, true, false]);
+        let mut fox = mob("minecraft:fox");
+        fox.extra.ints[0] |= horizon_client::mobs::fox::SLEEPING;
+        assert_eq!(reads(fox), [true, false, true, false]);
+        let mut spider = mob("minecraft:spider");
+        spider.climbing = true;
+        assert_eq!(reads(spider), [false, true, true, false]);
+        let mut ravager = mob("minecraft:ravager");
+        ravager.extra.counter2 = 40;
+        assert_eq!(reads(ravager), [false, false, false, false]);
+        let mut ghast = mob("minecraft:happy_ghast");
+        ghast.extra.age = -24000;
+        assert_eq!(reads(ghast), [false, false, true, true]);
+
+        // Without a live view, another ravager answers from its snapshot.
+        for (stunned, sees) in [(0, true), (40, false)] {
+            let mut ravager = mob("minecraft:ravager");
+            (ravager.id, ravager.extra.counter2) = (9003, stunned);
+            let snapshot = [crate::game::creatures::seen(&ravager, None, game.items())];
+            let mut world = game.mob_world_base(&snapshot);
+            world.goal_host = Some(game);
+            let mut actor = mob("minecraft:zombie");
+            let context = GoalCx {
+                m: &mut actor,
+                w: &world,
+                host: game,
+                blows: None,
+            };
+            let other = LivingRef::new(context.lookup_entity(9003).unwrap());
+            let own = context.mob_handle().entity();
+            assert_eq!(other.has_line_of_sight(&context, own), Some(sees));
+        }
+    });
+}
+
+#[test]
+#[ignore = "daily"]
 fn scoped_host_known_uuid_reads_none_for_goal_mobs_without_minting() {
     with_game(|game| {
         let kind = game

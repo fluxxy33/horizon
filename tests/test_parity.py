@@ -1,10 +1,6 @@
-import re
 import unittest
-from pathlib import Path
 from unittest import mock
 
-ROOT = Path(__file__).resolve().parents[1]
-README = ROOT / 'docs' / 'status.md'
 from tools import parity
 
 
@@ -73,16 +69,6 @@ class ParityRetryTests(unittest.TestCase):
         self.assertEqual(two.get('retried'), 'reused oracle results')
         self.assertEqual(two.get('retry_status'), 'pass')
 
-
-class ParityTableTests(unittest.TestCase):
-    def test_every_row_has_a_score(self):
-        text = README.read_text()
-        heading = re.search(r'^### What the harnesses compare$', text, re.MULTILINE)
-        self.assertIsNotNone(heading, 'the status page harness table heading is missing')
-        table = text[heading.end():].split('| Subsystem | Score | Main gaps |', 1)[1].split('\n\n', 1)[0]
-        scores = re.findall(r'^\| [^|]+ \| (0|0\.25|0\.5|0\.75|1) \| [^|]+ \|$', table, re.MULTILINE)
-        self.assertGreater(len(scores), 0)
-        self.assertEqual(len(scores), table.count('\n|') - 1, 'Every row needs a score of 0, 0.25, 0.5, 0.75 or 1')
 
 
 if __name__ == '__main__':

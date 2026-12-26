@@ -763,6 +763,14 @@ impl Game<'_> {
             self.mobs.iter().find(|m| m.id == id).and_then(tame_owner)
         })
     }
+    /// [`mob_team`](Self::mob_team) of an armor stand, which is never tamed: no search of the
+    /// mobs for its owner, which each named stand would pay every frame.
+    pub(super) fn stand_team(&self, id: u32) -> Option<&sb::Team> {
+        if self.score.board.teams.is_empty() {
+            return None;
+        }
+        self.team_with_owner(id, || None)
+    }
     /// [`mob_team`](Self::mob_team) of a mob at hand, without looking it up.
     pub(super) fn mob_team_of(&self, m: &horizon_client::mobs::Mob) -> Option<&sb::Team> {
         if self.score.board.teams.is_empty() {

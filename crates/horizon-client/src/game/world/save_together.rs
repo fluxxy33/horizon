@@ -320,3 +320,7 @@ mod tests {
         assert!(from.crossed.contains(&2) && !to.crossed.contains(&2));
     }
 }
+
+#[cfg(test)]
+#[path = "save_together/mob_riders.rs"]
+mod mob_riders;

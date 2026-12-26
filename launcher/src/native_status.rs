@@ -228,10 +228,10 @@ pub fn migrate_native_consents(settings: &mut backend::Settings) -> bool {
 /// is reported, not swallowed: the disk would still say the migration never ran, so a later
 /// run would grandfather mods turned on since, which nobody consented to.
 pub fn migrate_native_consents_on_disk() -> Result<(), String> {
-    let mut settings = backend::Settings::load();
-    if migrate_native_consents(&mut settings) {
-        settings.save()?;
+    if backend::Settings::load().native_consents_migrated {
+        return Ok(());
     }
+    backend::Settings::edit(|settings| Ok(migrate_native_consents(settings)))?;
     Ok(())
 }
 

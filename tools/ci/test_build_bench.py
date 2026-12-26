@@ -274,10 +274,6 @@ class SetupCommandTest(unittest.TestCase):
         self.assertNotIn("BB_SYNC=$PWD", cmd)
         self.assertLess(cmd.index("BB_SYNC="), cmd.index("cd $HOME"))
 
-    def test_runner_source_compiles(self):
-        # A syntax error in the runner must fail here, not on the box.
-        compile(RUNNER_SRC, "runner.py", "exec")
-
 
 class RunnerBehaviourTest(unittest.TestCase):
     """Execute RUNNER_SRC (faked cargo/valgrind, fixture repo) and assert

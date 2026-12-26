@@ -1471,13 +1471,6 @@ mod tests {
     fn the_default_index_capacity_is_4096() {
         use crate::carrier_store::MAX_CARRIERS;
         assert_eq!(MAX_CARRIERS, 4096);
-        // The public constructors carry the default; a store built with
-        // it enforces the same bound at encode, visible by refusing an
-        // index past it.
-        let root =
-            std::env::temp_dir().join(format!("horizon-capacity-default-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(root.join("data")).unwrap();
         let mut journal = crate::carrier_store::Journal::default();
         for i in 0..=MAX_CARRIERS as u128 {
             journal.carriers.push((i, 1));
@@ -1486,7 +1479,6 @@ mod tests {
             journal.encode_for_tests(MAX_CARRIERS).is_err(),
             "4097 entries must refuse at the default bound"
         );
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// (item 6) A crash after a finished disassembly: the tombstone

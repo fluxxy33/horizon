@@ -4,6 +4,7 @@
 use horizon_client_core::block_entity_nbt::WAITING_LOOT;
 use horizon_core::nbt::{Compound, Tag};
 use horizon_core::paletted::{Kind, PalettedContainer, Strategy};
+use horizon_simd::prefetch::prefetch_read;
 use horizon_world::registry::BlockStateId;
 use std::sync::atomic::{AtomicI16, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -1036,6 +1037,19 @@ pub enum EntityRead {
     Damaged,
 }
 
+/// The steps of [`Chunk::prefetch_blocks`], in order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlockPrefetch {
+    /// The chunk's own fields.
+    Record,
+    /// The section list and the surface heights.
+    Lists,
+    /// The block storage of the sections up to the surface.
+    Sections,
+    /// Those sections' palettes.
+    Palettes,
+}
+
 #[derive(Clone)]
 pub struct Chunk {
     pub x: i32,
@@ -1267,6 +1281,50 @@ impl Chunk {
             Some(section) => section.get(index(x, y, z)),
             None => 0,
         }
+    }
+    /// Starts loading what a block read at a random height below the surface goes through. Each
+    /// stage reads what the one before it loads, so call them in order, some work apart.
+    #[inline]
+    pub fn prefetch_blocks(&self, stage: BlockPrefetch) {
+        match stage {
+            BlockPrefetch::Record => {
+                prefetch_read(&self.min_y);
+                prefetch_read(&self.sections);
+                prefetch_read(&self.surface);
+            }
+            BlockPrefetch::Lists => {
+                prefetch_read(self.sections.as_slice());
+                if self.surface.uniform.load(Ordering::Relaxed) == 0
+                    && let Some(heights) = self.surface.heights.get()
+                {
+                    prefetch_read(&**heights);
+                }
+            }
+            BlockPrefetch::Sections => {
+                for section in self.sections_below_surface() {
+                    prefetch_read(&section.blocks);
+                }
+            }
+            BlockPrefetch::Palettes => {
+                for section in self.sections_below_surface() {
+                    section.blocks.prefetch_palette();
+                }
+            }
+        }
+    }
+    /// The sections up to about the surface: one column's height stands for the chunk's, and
+    /// a map not built yet for none. Only a guess at what to prefetch.
+    fn sections_below_surface(&self) -> &[Arc<Section>] {
+        let uniform = self.surface.uniform.load(Ordering::Relaxed);
+        let top = if uniform != 0 {
+            i32::from(uniform as u16 as i16)
+        } else if let Some(heights) = self.surface.heights.get() {
+            i32::from(heights[0].load(Ordering::Relaxed))
+        } else {
+            return &[];
+        };
+        let count = (top.saturating_sub(self.min_y).max(0) >> 4) as usize + 1;
+        &self.sections[..count.min(self.sections.len())]
     }
     /// The block storage of the section holding `y`, with its section number.
     #[inline]
@@ -1603,11 +1661,7 @@ impl Chunk {
     /// Adds this column's heap bytes to `census` by what holds them. A
     /// section shared with another column (`share_uniform`, or a copy not yet
     /// written to) counts once: `seen` holds the sections counted so far.
-    pub fn census(
-        &self,
-        census: &mut ColumnCensus,
-        seen: &mut crate::fast_hash::FxHashSet<*const Section>,
-    ) {
+    pub fn census(&self, census: &mut ColumnCensus, seen: &mut crate::fast_hash::FxHashSet<usize>) {
         census.columns += 1;
         census.sections += self.sections.len();
         census.column_bytes += std::mem::size_of::<Self>()
@@ -1618,7 +1672,7 @@ impl Chunk {
             .count()
             * std::mem::size_of::<[i16; 256]>();
         for section in &self.sections {
-            if !seen.insert(Arc::as_ptr(section)) {
+            if !seen.insert(Arc::as_ptr(section) as usize) {
                 continue;
             }
             census.unique_sections += 1;

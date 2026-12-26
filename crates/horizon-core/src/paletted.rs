@@ -620,7 +620,7 @@ impl PalettedContainer {
         }
     }
     /// The stored words, unpacked for a warm container.
-    fn words_cow(&self) -> Cow<'_, [u64]> {
+    pub fn words_cow(&self) -> Cow<'_, [u64]> {
         match &self.packed {
             None => Cow::Borrowed(&self.words),
             Some(packed) => Cow::Owned(warm::with(packed, <[u64]>::to_vec)),
@@ -658,6 +658,13 @@ impl PalettedContainer {
     #[inline]
     pub fn is_compressed(&self) -> bool {
         self.packed.is_some()
+    }
+    /// Starts loading the palette into the CPU's caches: a read of an entry ends there.
+    #[inline]
+    pub fn prefetch_palette(&self) {
+        if let Palette::List(list) = &self.palette {
+            horizon_simd::prefetch::prefetch_read(list.as_slice());
+        }
     }
     /// The stored id of entry `i`. Four bits, what most block sections carry, is read in line:
     /// the rest is a call. A warm container's `words` are empty (packed), so it never takes the

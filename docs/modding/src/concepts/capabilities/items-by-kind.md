@@ -4,6 +4,10 @@ Use `STORAGE` (`horizon:storage`) to move items by kind in bulk, rather than by 
 Use `ITEMS` (`Capabilities.Item.BLOCK` in NeoForge) when you need slot-indexed access.
 NeoForge 26.3's transfer API has no by-kind counterpart to `STORAGE`.
 
+Use `ITEM_STORAGE` (`horizon:item_storage`) for the same by-kind view of an item place: a
+shulker box, bundle, declared `item_container`, or a mod's bulk store item. Use `ITEM_ITEMS`
+when you need slot-indexed access to that place.
+
 A block's `ItemStorage` answers by kind, with `u64` amounts:
 
 - `amount(host, resource)` and `space_for(host, resource)`: how much of one kind it holds, and how much an insert
@@ -17,6 +21,16 @@ one pass over the slots the side reaches, by the rules hoppers follow, so a ches
 answers through either capability. A container whose `ITEMS` a mod answers is wrapped slot by slot. A mod's bulk store
 (a drive, drawers, a vault) answers `STORAGE` with a provider of its own, one entry per kind however many items it
 holds: register it `before_game` if the block also has slots.
+
+**Who answers `ITEM_STORAGE`.** The game answers `ITEM_STORAGE` for every item `ITEM_ITEMS`
+reaches, wrapping those slots: a vanilla shulker box, a bundle, and an item declared with
+`r.item_container`. A mod's `ITEM_ITEMS` provider is wrapped the same way. A mod's bulk store
+item (a disk, a cell) answers `ITEM_STORAGE` with a provider of its own
+(`r.item_capability(&ITEM_STORAGE, "mymod:disk", ..)`): register it `before_game` if the item
+also has slots. `ITEM_STORAGE.covers` counts an `ITEM_STORAGE` or `ITEM_ITEMS` mod provider, a declared `item_container`, and
+the vanilla shulker box types. A bundle answers at a place, but is not counted by type, as
+`ITEM_ITEMS` already draws that line because its default reads the stack. An item with no slot
+answer and no provider answers nothing, not an empty storage.
 
 ## Moving items
 
@@ -39,3 +53,5 @@ stack. A wrapped mod `ITEMS` handler costs one handler call per slot.
 Use `ITEMS` and `move_resources` for slot-specific operations and small transfers between
 ordinary containers. Use `STORAGE` for bulk stores and by-kind routing. The cost depends on
 the provider and the slots it exposes; `STORAGE` does not guarantee constant-time access.
+Use `ITEM_ITEMS` for slot-specific operations on an item place, and `ITEM_STORAGE` to move
+that place by kind, including into a block `STORAGE`.

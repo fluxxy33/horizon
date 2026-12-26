@@ -317,10 +317,11 @@ impl Game<'_> {
             .swing
             .swinging()
             .then(|| (self.swing.attack_hand() == Hand::Main) != self.settings.main_hand_left);
-        let swing_stab = self.swing.current.is_some_and(|c| c.animation.kind == 2);
+        let animation = self.swing.current.map(|c| c.animation).unwrap_or_default();
         if let Some(m) = self.player_model.as_mut() {
             m.extra.swing_right_arm = swing_right_arm;
-            m.extra.swing_stab = swing_stab;
+            m.extra.swing_stab = animation.kind == 2;
+            m.anim.swing_animation = animation;
         }
     }
     /// `LivingEntity.swing` with `getModifiedSwingDuration`: the item's
@@ -340,6 +341,7 @@ impl Game<'_> {
         if self.native_entity_swing_event(hand) {
             return false;
         }
+        self.swings_asked += 1;
         let effects = &self.potions.effects;
         let dig_speed = effects
             .amplifier("haste")
@@ -365,12 +367,34 @@ impl Game<'_> {
         }
         true
     }
-    /// `swing(hand)` for the hand that acts, with the default animation.
+    /// `ItemStack.getAttackAnimation` of the held item: how the arm moves for a blow, or for a
+    /// block it breaks.
+    pub(super) fn attack_animation(&self) -> SwingAnimation {
+        self.swing_animation(self.held(), "minecraft:attack_animation")
+    }
+    fn swing_animation(&self, stack: Option<&ItemStack>, component: &str) -> SwingAnimation {
+        stack.map_or(SwingAnimation::DEFAULT, |stack| {
+            SwingAnimation::of(&self.pack.item_renderer.models, stack, component)
+        })
+    }
+    /// Runs a right click. Before any use, `Minecraft.startUseItem` asks the hand's stack how it
+    /// swings (`ItemStack.getInteractAnimation`).
+    pub(super) fn with_use_animations<T>(&mut self, click: impl FnOnce(&mut Self) -> T) -> T {
+        let own = [self.stack_in(self.selected), self.offhand.as_ref()]
+            .map(|stack| self.swing_animation(stack, "minecraft:interact_animation"));
+        let prior = self.click_animations.replace(own);
+        let out = click(self);
+        self.click_animations = prior;
+        out
+    }
+    /// `swing(hand)` for the hand that acts: in a right click the way its stack asks for.
     pub(super) fn swing_arm(&mut self) {
         if self.fake_action.suppress_swing() {
             return;
         }
-        self.swing_hand(self.hand, SwingAnimation::DEFAULT);
+        if let Some(own) = self.click_animations {
+            self.swing_hand(self.hand, own[usize::from(self.hand == Hand::Off)]);
+        }
     }
     /// `swing_arm` for a use whose result is `SwingSource.PREDICTED`: the
     /// player's client swings by itself, so a server keeps it to the others.
@@ -497,8 +521,8 @@ impl Game<'_> {
     fn pickable_mobs(&self) -> impl Iterator<Item = (usize, &horizon_client::mobs::Mob)> {
         // The camera root vehicle and the passenger links are resolved once
         // for the whole filter, not once per mob.
-        let parents = self.vehicle_parents();
         let camera_root = self.camera_root_vehicle();
+        let parents = self.vehicle_parents(camera_root);
         self.mobs.iter().enumerate().filter(move |(_, m)| {
             !m.removed
                 && !m.extra.spectator
@@ -760,7 +784,10 @@ impl Game<'_> {
         state: horizon_world::registry::BlockStateId,
     ) -> Option<horizon_world::registry::BlockStateId> {
         self.lan_acting
-            .and_then(|conn| self.lan.as_ref()?.hub.guest(conn)?.sender.older_client)
+            .and_then(|conn| {
+                let guest = self.lan.as_ref()?.hub.guest(conn)?;
+                guest.sender.client_release()
+            })
             .and_then(|version| shown_instead(version, state))
     }
 
@@ -954,7 +981,7 @@ impl Game<'_> {
             return Ok(());
         }
         let before = [self.stack_in(self.selected).cloned(), self.offhand.clone()];
-        let swings = self.swings_started;
+        let swings = self.swings_asked;
         let using = self.using.is_some();
         let Some(hand) = self.use_item()? else {
             return Ok(());
@@ -966,7 +993,7 @@ impl Game<'_> {
             Hand::Main => (&before[0], self.stack_in(self.selected).cloned()),
             Hand::Off => (&before[1], self.offhand.clone()),
         };
-        let swung = self.swings_started != swings;
+        let swung = self.swings_asked != swings;
         let spent = match (before, &after) {
             (Some(a), Some(b)) => a.count != b.count || a.item != b.item || self.creative,
             _ => false,
@@ -1435,12 +1462,6 @@ struct GameHands<'g, 'a> {
     error: Option<Box<dyn std::error::Error>>,
 }
 impl GameHands<'_, '_> {
-    /// The main-hand spear's `kinetic_weapon`.
-    fn attack_kinetic(&self) -> Option<horizon_client::spear::Kinetic> {
-        self.game
-            .held()
-            .and_then(|s| horizon_client::spear::Kinetic::of(&s.item))
-    }
     fn keep(&mut self, r: Result<()>) {
         if let Err(e) = r
             && self.error.is_none()
@@ -1520,8 +1541,7 @@ impl HandWorld for GameHands<'_, '_> {
         self.game.holds_piercing_weapon()
     }
     fn attack_animation(&mut self) -> SwingAnimation {
-        self.attack_kinetic()
-            .map_or(SwingAnimation::DEFAULT, |k| k.attack_animation())
+        self.game.attack_animation()
     }
     fn interact_animation(&mut self, _: Hand) -> SwingAnimation {
         SwingAnimation::DEFAULT

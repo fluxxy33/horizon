@@ -1959,12 +1959,14 @@ impl Game<'_> {
             .count() as i32;
     }
     /// `EndCrystal.tick` in every dimension: the time (the spin and bob),
-    /// and fire at its block where there is a dragon fight (the End).
+    /// the portal it stands in, and fire at its block where there is a dragon
+    /// fight (the End).
     pub(super) fn tick_crystals(&mut self) {
         let fire = (self.dimension_type().has_ender_dragon_fight)
             .then(|| self.pack.assets.registry.default_state("minecraft:fire"))
             .flatten();
         let ticking = self.entity_ticking_area();
+        let mut leaving = Vec::new();
         for i in 0..self.crystals.len() {
             // The spin and bob are the client's `time`: `ClientLevel.tickEntities`
             // ticks every crystal in a chunk it has loaded.
@@ -1975,6 +1977,8 @@ impl Game<'_> {
                 continue;
             }
             self.crystal_block_effects(i);
+            let entry = self.crystal_portal(i);
+            leaving.extend(entry.map(|entry| (self.crystals[i].id, entry)));
             let p = self.crystals[i].position;
             let b = [p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32];
             if let Some(fire) = fire
@@ -1983,6 +1987,9 @@ impl Game<'_> {
             {
                 let _ = self.level_set(b, fire);
             }
+        }
+        for (id, entry) in leaving {
+            self.send_through_portal(id, entry);
         }
     }
     /// `EndCrystal.hurtServer`: remove it, blast only for non-explosion damage,

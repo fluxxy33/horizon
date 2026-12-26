@@ -260,7 +260,15 @@ impl Launcher {
     /// The list without a removed pack, and the instance Play starts now ([`instances::remove_pack`]).
     fn pack_removed(&mut self) {
         self.reload_instances();
-        self.settings.instance = backend::Settings::load().instance;
+        // An unsaved choice stays for Retry, unless it is the pack that just went.
+        let gone = (self.settings.instance.as_ref())
+            .is_some_and(|id| !self.instances.list.iter().any(|i| i.id == *id));
+        if gone || self.settings_save_error.is_none() {
+            self.settings.instance = backend::Settings::load().instance;
+            self.settings_baseline
+                .instance
+                .clone_from(&self.settings.instance);
+        }
     }
 
     fn packs_changed(&mut self) {

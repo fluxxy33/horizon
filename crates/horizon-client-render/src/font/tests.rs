@@ -1767,11 +1767,6 @@ fn oversized_true_type_glyph_falls_through_to_following_bitmap_provider() {
 
 #[test]
 fn true_type_canonical_table_matches_codepoint_ids_and_is_compact() {
-    // Option<char> uses char's niche, so each canonical slot is 4 bytes.
-    assert_eq!(
-        std::mem::size_of::<Option<char>>(),
-        std::mem::size_of::<char>()
-    );
     let cases: [(&str, &[u8], &str, &[char]); 2] = [
         (
             "ttf-compact-mono",

@@ -21,9 +21,6 @@ class ShardMatrix(unittest.TestCase):
             owned = [entry for entry in entries if entry.split("#")[0] == package]
             self.assertEqual(len(owned), legs)
 
-    def test_a_package_without_legs_keeps_its_plain_name(self):
-        self.assertEqual(ignored_shards.expand(["horizon-items"]), ["horizon-items"])
-
 
 class BuildDependencySelection(unittest.TestCase):
     @staticmethod

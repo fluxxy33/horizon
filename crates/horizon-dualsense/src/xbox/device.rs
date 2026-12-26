@@ -587,6 +587,12 @@ pub struct Link {
 }
 
 impl Link {
+    /// True while an old writer may still send its final motor stop.
+    #[cfg(windows)]
+    pub fn stopping(target: Target) -> bool {
+        WORKERS.stopping(target)
+    }
+
     /// Native Windows grip feedback, without a background mixer writing
     /// zeroes every 50 ms while the four-motor writer owns the pad.
     #[cfg(windows)]

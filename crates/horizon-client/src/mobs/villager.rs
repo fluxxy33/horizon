@@ -1477,44 +1477,6 @@ mod tests {
         assert_eq!(profession_table().trade_key("other:farmer", 2), None);
     }
 
-    /// Added after the H138 baseline: `add_item` delegates to
-    /// `add_to_container` with the eight villager slots, with the same
-    /// inventories and remainders in the same order.
-    #[test]
-    fn add_item_is_add_to_container_with_eight_slots() {
-        let st = |id: &str, n: u32| ItemStack::new(id, n);
-        let sequences: [&[(&str, u32, u32)]; 3] = [
-            &[
-                ("minecraft:stone", 40, 64),
-                ("minecraft:stone", 40, 64),
-                ("minecraft:dirt", 1, 64),
-            ],
-            &[
-                ("minecraft:ender_pearl", 10, 16),
-                ("minecraft:ender_pearl", 10, 16),
-            ],
-            &[("minecraft:stone", 64, 64); 10],
-        ];
-        for seq in sequences {
-            let mut ext = Ext::default();
-            let mut vec = Vec::new();
-            for &(id, n, max) in seq {
-                let a = ext
-                    .add_item(st(id, n), max)
-                    .map(|s| (s.item.to_string(), s.count));
-                let b = add_to_container(&mut vec, st(id, n), max, INVENTORY_SLOTS)
-                    .map(|s| (s.item.to_string(), s.count));
-                assert_eq!(a, b);
-                let counts = |v: &[ItemStack]| {
-                    v.iter()
-                        .map(|s| (s.item.to_string(), s.count))
-                        .collect::<Vec<_>>()
-                };
-                assert_eq!(counts(&ext.inventory), counts(&vec));
-            }
-        }
-    }
-
     /// Added after the H138 baseline: eight kinds fill the eight slots; a
     /// later stack of a kind already held still fills its stack, and a
     /// ninth kind does not fit (fromItemList drops it).

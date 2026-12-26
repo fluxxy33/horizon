@@ -3096,6 +3096,13 @@ def advancement_reward_fixtures(group_names):
         fixtures.update({f'h295:{name}': {'criteria': {'crafted': {
                              'trigger': 'minecraft:crafter_recipe_crafted', 'conditions': {'recipes': recipe}}}}
                          for name, recipe in [('custom_crafted', 'parity:aaa_star'), ('wrong_recipe', 'parity:zzz_star')]})
+        # `ingredients` take a stack each, from the grid before the craft uses it up (#28909).
+        fixtures.update({f'h28909:{name}': {'criteria': {'crafted': {
+                             'trigger': 'minecraft:crafter_recipe_crafted', 'conditions': {
+                                 'recipes': 'parity:aaa_star',
+                                 'ingredients': [{'items': 'minecraft:' + item, 'count': 1} for item in items]}}}}
+                         for name, items in [('both', ['blue_dye', 'gunpowder']), ('absent', ['diamond']),
+                                             ('twice', ['gunpowder', 'gunpowder'])]})
     if 'advancement reward functions' in group_names:
         def advancement(function=None):
             value = {'criteria': {'never': {'trigger': 'minecraft:impossible'}}}
@@ -7279,7 +7286,8 @@ def crafting_recipe_priority(world=True):
     if world:
         # Open-air ejection exercises the existing trigger route, independently
         # of insertion into a chest. The wrong recipe is a negative control.
-        for advancement in ['h295:custom_crafted', 'h295:wrong_recipe']:
+        for advancement in ['h295:custom_crafted', 'h295:wrong_recipe', 'h28909:both', 'h28909:absent',
+                            'h28909:twice']:
             ops += [cmd('/advancement grant @s only ' + advancement, expect_result=1),
                     cmd('/advancement revoke @s only ' + advancement, expect_result=1),
                     cmd('/execute unless entity @s[advancements={' + advancement + '=true}]', expect_result=1)]
@@ -7302,7 +7310,10 @@ def crafting_recipe_priority(world=True):
                 cmd('/execute unless data block 4 200 4 Items[]', expect_result=1),
                 cmd('/execute if entity @e[type=item,nbt={Item:{id:"minecraft:diamond",count:1}}]', expect_result=1),
                 cmd('/execute if entity @s[advancements={h295:custom_crafted=true}]', expect_result=1),
-                cmd('/execute unless entity @s[advancements={h295:wrong_recipe=true}]', expect_result=1)]
+                cmd('/execute unless entity @s[advancements={h295:wrong_recipe=true}]', expect_result=1),
+                cmd('/execute if entity @s[advancements={h28909:both=true}]', expect_result=1),
+                cmd('/execute unless entity @s[advancements={h28909:absent=true}]', expect_result=1),
+                cmd('/execute unless entity @s[advancements={h28909:twice=true}]', expect_result=1)]
         ops += setup('/execute store result score elapsed recipe_order run time query gametime',
                      '/scoreboard players operation elapsed recipe_order -= start recipe_order')
         ops += [cmd('/scoreboard players get elapsed recipe_order', expect_result=10)]

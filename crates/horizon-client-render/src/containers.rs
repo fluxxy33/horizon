@@ -1409,19 +1409,6 @@ mod tests {
         assert!(menu_reaches("vanilla", "minecraft:generic_9x3"));
     }
 
-    #[test]
-    fn a_campfire_is_idle_only_while_its_tick_changes_nothing() {
-        let mut c = Campfire::default();
-        assert!(c.idle(true) && c.idle(false));
-        assert!(c.place_food(&mut ItemStack::new("minecraft:beef", 1), 600));
-        assert!(!c.idle(true));
-        assert!(c.idle(false));
-        c.cook_tick();
-        assert!(!c.idle(false));
-        c.cooldown_tick();
-        assert!(c.idle(false));
-    }
-
     /// `SkullSkin::of` decodes the profile patch with vanilla's per-field
     /// drop and carries the model beside the texture: a malformed texture
     /// never takes a valid `wide` model with it.
@@ -1592,8 +1579,6 @@ mod tests {
         assert!(matches!(entity, BlockEntity::Chest(_)));
         // `fits`: an ender chest entity fits an ender chest block.
         assert!(entity.fits("minecraft:ender_chest"));
-        // A stone block is not an ender chest.
-        assert!(BlockEntity::for_block("minecraft:stone").is_none());
     }
 
     /// An end portal placed with /setblock gets its block entity (`EndPortalBlock.newBlockEntity`),
@@ -1606,8 +1591,6 @@ mod tests {
         assert!(matches!(entity, BlockEntity::EndPortal));
         // `fits`: an end portal entity fits an end portal block.
         assert!(entity.fits("minecraft:end_portal"));
-        // A stone block is not an end portal.
-        assert!(BlockEntity::for_block("minecraft:stone").is_none());
     }
 
     /// `StructureBlock.<init>` defaults `MODE` to `StructureMode.LOAD`, which

@@ -322,6 +322,26 @@ fn a_1_14_villager_and_its_passenger_take_their_professions() {
 }
 
 #[test]
+fn a_mob_on_a_mods_entity_is_upgraded_like_any_passenger() {
+    let villager = snbt(VILLAGER);
+    let alone = Tag::Compound(upgrade_entity(1900, compound(villager.clone())).unwrap());
+    let ridden = |id: &str| {
+        let vehicle = Tag::compound([
+            ("id", dynamic::string(id)),
+            ("HorizonMobPassengers", Tag::List(vec![villager.clone()])),
+        ]);
+        upgrade_entity(1900, compound(vehicle)).unwrap()
+    };
+    let rider = |id: &str| {
+        let list = Tag::Compound(ridden(id));
+        dynamic::stream(list.get("HorizonMobPassengers"))[0].clone()
+    };
+    assert_eq!(rider("mymod:robot"), alone);
+    // On a vanilla entity it is no list of riders.
+    assert_eq!(rider("minecraft:pig"), villager);
+}
+
+#[test]
 fn versions_below_zero_or_past_the_games_are_refused_by_name() {
     let sign = compound(snbt(SIGN));
     assert_eq!(

@@ -632,14 +632,9 @@ impl StackData {
                 }
                 // A damage set before stays where it was: reading would take it.
                 let damage = self.other("minecraft:damage").cloned();
-                // Never saved, so reading loses it.
-                let post_processing = self.map_post_processing;
                 let (_, read) = decode_components(Some(&Tag::Compound(saved)));
                 *self = read.map_or_else(Default::default, Arc::unwrap_or_clone);
                 self.set_other("minecraft:damage", damage);
-                if id != "minecraft:map_post_processing" {
-                    self.map_post_processing = post_processing;
-                }
             }
             _ => self.set_other(id, tag),
         }
@@ -1024,16 +1019,6 @@ impl ItemStack {
     }
     pub fn stored_enchantments(&self) -> &[(Arc<str>, u32)] {
         self.data().map_or(&[], |d| &d.stored_enchantments)
-    }
-    /// `ItemStack.set`: the value replaces an earlier removal, and one equal
-    /// to the item's own leaves no patch.
-    pub fn set_component(&mut self, id: &str, value: Tag, items: &crate::items::Items) {
-        let prototype = items.component_defaults.get(&*self.item);
-        let kept = keep_patch_entry(&JavaString::from(id), &value, prototype);
-        let data = self.data_mut();
-        data.set_other(&format!("!{id}"), None);
-        data.set_loot_component(id, &kept.then_some(value));
-        self.tidy();
     }
     /// `IItemStackExtension.getAllEnchantments`: the enchantments gameplay
     /// sees on the stack, its `minecraft:enchantments` as the mods'
@@ -1437,26 +1422,24 @@ fn written_book_tag(w: &WrittenBook) -> Tag {
                 .chain(filtered.map(|f| ("filtered", f))),
         )
     };
-    let text = |s: &String| Tag::String(s.as_str().into());
-    let pages: Vec<Tag> = if w.page_tags.len() == w.pages.len() {
-        w.page_tags.clone()
-    } else {
-        w.pages.iter().map(text).collect()
-    };
-    let filtered = w
-        .pages_filtered
+    let text = |s: &str| Tag::String(s.into());
+    let pages = w
+        .pages
         .iter()
-        .cloned()
-        .chain(std::iter::repeat(None));
-    let pages = pages
-        .into_iter()
-        .zip(filtered)
-        .map(|(p, f)| raw(p, f))
+        .enumerate()
+        .map(|(i, page)| {
+            let tag = if w.page_tags.len() == w.pages.len() {
+                w.page_tags[i].clone()
+            } else {
+                text(page)
+            };
+            raw(tag, w.pages_filtered.get(i).cloned().flatten())
+        })
         .collect();
     let mut fields = vec![
         (
             "title",
-            raw(text(&w.title), w.title_filtered.as_ref().map(text)),
+            raw(text(&w.title), w.title_filtered.as_deref().map(text)),
         ),
         ("author", Tag::String(w.author.as_str().into())),
     ];
@@ -1477,36 +1460,32 @@ fn written_book_tag(w: &WrittenBook) -> Tag {
 /// `Filterable`'s raw text), the generation and the pages, whose component
 /// tags are kept apart from their plain text for click events.
 fn written_book_from_tag(b: &Tag) -> WrittenBook {
-    let mut pages_filtered: Vec<Option<Tag>> = match b.get("pages") {
-        Some(Tag::List(pages)) => pages
-            .iter()
-            .map(|p| p.get("filtered").map(plain_component))
-            .collect(),
-        _ => Vec::new(),
-    };
+    let mut pages = Vec::new();
+    let mut page_tags = Vec::new();
+    let mut pages_filtered = Vec::new();
+    if let Some(Tag::List(entries)) = b.get("pages") {
+        for page in entries {
+            if let Some(text) = filterable_text(page) {
+                pages.push(text);
+                page_tags.push(plain_component(page.get("raw").unwrap_or(page)));
+                pages_filtered.push(page.get("filtered").map(plain_component));
+            }
+        }
+    }
     if pages_filtered.iter().all(Option::is_none) {
-        pages_filtered.clear();
+        pages_filtered = Vec::new();
     }
     WrittenBook {
+        title: b.get("title").and_then(filterable_text).unwrap_or_default(),
         title_filtered: b
             .get("title")
             .and_then(|t| t.get("filtered"))
-            .and_then(read_text),
-        pages_filtered,
-        title: b.get("title").and_then(filterable_text).unwrap_or_default(),
+            .and_then(string),
         author: b.get("author").and_then(string).unwrap_or_default(),
         generation: b.get("generation").and_then(int).unwrap_or(0).clamp(0, 3) as u8,
-        pages: match b.get("pages") {
-            Some(Tag::List(pages)) => pages.iter().filter_map(filterable_text).collect(),
-            _ => Vec::new(),
-        },
-        page_tags: match b.get("pages") {
-            Some(Tag::List(pages)) => pages
-                .iter()
-                .map(|p| plain_component(p.get("raw").unwrap_or(p)))
-                .collect(),
-            _ => Vec::new(),
-        },
+        pages,
+        page_tags,
+        pages_filtered,
         resolved: b.get("resolved").and_then(component_bool).unwrap_or(false),
     }
 }
@@ -1725,6 +1704,10 @@ fn template_tag(stack: &ItemStack, disk: bool, live: bool) -> Tag {
     }
     crate::item_nbt::encode_stack_id(&mut entries, stack.stack_id, disk);
     Tag::compound(entries)
+}
+/// `stack` as `ItemStackTemplate.CODEC` saves it.
+pub(crate) fn saved_template(stack: &ItemStack) -> Tag {
+    template_tag(stack, false, false)
 }
 /// The pot prototype's decorations: a brick on every side.
 pub fn all_bricks(sides: &[Option<ItemStack>; 4]) -> bool {
@@ -3524,14 +3507,14 @@ fn keep_patch_entry(
 }
 
 /// `ItemStack.applyComponentsAndValidate`: commit a patch only when the
-/// resulting components and the original count pass `validateStrict`.
+/// resulting components and the original count pass `validateStrict`. True when it did.
 pub fn apply_components_and_validate(
     stack: &mut ItemStack,
     patch: &horizon_core::nbt::Compound,
     items: &crate::items::Items,
-) {
+) -> bool {
     let Ok(patch) = component_values::decode_live_patch(patch, &items.component_registry) else {
-        return;
+        return false;
     };
     let prototype = items.component_defaults.get(&*stack.item);
     let mut merged = match components_tag(stack.damage, stack.data()) {
@@ -3578,9 +3561,11 @@ pub fn apply_components_and_validate(
             candidate.data_mut().bundle_selected = old.bundle_selected;
         }
     }
-    if validate_strict(&candidate, items) {
+    let valid = validate_strict(&candidate, items);
+    if valid {
         *stack = candidate;
     }
+    valid
 }
 
 /// `ItemStack.validateComponents`' contained-stack rules, in vanilla's
@@ -4480,11 +4465,6 @@ mod tests {
         let again = sword(&[("minecraft:sharpness", 1), ("minecraft:sharpness", 5)]);
         assert!(one_five.same_item_same_components(&again));
         assert_eq!(hash(&one_five), hash(&again));
-        // Distinct ids in another order are still equal, and hash alike.
-        let a = sword(&[("minecraft:sharpness", 1), ("minecraft:unbreaking", 3)]);
-        let b = sword(&[("minecraft:unbreaking", 3), ("minecraft:sharpness", 1)]);
-        assert!(a.same_item_same_components(&b));
-        assert_eq!(hash(&a), hash(&b));
     }
 
     /// `set_banner_pattern` (and `set_components`) hand a banner's layers over

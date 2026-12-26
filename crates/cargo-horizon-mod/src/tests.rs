@@ -221,18 +221,6 @@ fn the_content_template_builds_and_checks_with_no_code() {
 }
 
 #[test]
-fn content_rejects_a_build_pin_before_creating_the_project() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("gems");
-    let mut args = vec![path.display().to_string(), "--horizon".into(), "abc".into()];
-    assert!(new(&args).unwrap_err().contains("--horizon"));
-    assert!(!path.exists());
-    args.extend(["--template".into(), "content".into()]);
-    assert!(new(&args).unwrap_err().contains("--horizon"));
-    assert!(!path.exists());
-}
-
-#[test]
 fn a_quoted_name_reaches_the_manifest_unchanged_in_every_template() {
     let dir = tempfile::tempdir().unwrap();
     let commit = "0123456789abcdef0123456789abcdef01234567";

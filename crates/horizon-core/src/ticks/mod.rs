@@ -828,7 +828,8 @@ impl LevelTicks {
         self.to_run.retain(|tick| !area.contains(tick.pos));
         // Vanilla clearArea leaves its lazily computed membership set intact.
     }
-    fn area_ticks(&self, area: TickArea) -> Vec<ScheduledTick> {
+    /// The ticks `copyAreaFrom` reads in its source level.
+    pub fn area_ticks(&self, area: TickArea) -> Vec<ScheduledTick> {
         let mut ticks: Vec<_> = self
             .already_run
             .iter()
@@ -849,7 +850,8 @@ impl LevelTicks {
         }
         ticks
     }
-    fn schedule_copy(&mut self, ticks: Vec<ScheduledTick>, offset: BlockPos) {
+    /// Schedules another level's `area_ticks` here, `offset` away and after one another.
+    pub fn schedule_copy(&mut self, ticks: Vec<ScheduledTick>, offset: BlockPos) {
         let Some(min) = ticks.iter().map(|t| t.sub_tick_order).min() else {
             return;
         };
@@ -1543,9 +1545,7 @@ mod tests {
         index.put(2, 200);
         index.put(3, 150);
         index.remove(1);
-        let mut scans = 0usize;
         if index.has_due(50) {
-            scans += 1;
             let mut visited = 0usize;
             index.visit(|_, deadline| {
                 visited += 1;
@@ -1553,7 +1553,6 @@ mod tests {
             });
             assert_eq!(visited, 2);
         }
-        assert!(scans <= 1);
         assert!(!index.has_due(149));
         assert!(index.has_due(150));
     }

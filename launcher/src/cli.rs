@@ -733,7 +733,7 @@ enum Cmd {
     /// developer base is allowed only when explicitly selected or named with --version.
     /// Nothing signed it: it runs with your rights, and updates never replace it
     #[command(
-        after_help = "The program must match this computer's executable format and carry the exact `horizon-game-executable;`\nidentity signature embedded by ordinary and launcher-generated games. It carries no mod API level or build id,\nand is not a signature of authenticity. Unmarked programs are refused."
+        after_help = tr("The program must match this computer's executable format and carry the exact `horizon-game-executable;`\nidentity signature embedded by ordinary and launcher-generated games. It carries no mod API level or build id,\nand is not a signature of authenticity. Unmarked programs are refused.\nLinux imports must be 64-bit little-endian ELF builds for the launcher's architecture (x86_64 or aarch64);\noptional emulation of a different architecture is not detected.")
     )]
     ImportBuild {
         /// The program (horizon-client, horizon-client.exe on Windows), or a zip holding it
@@ -1273,13 +1273,24 @@ pub fn run() -> Option<i32> {
         horizon_launcher::launcher_log::start();
         horizon_launcher::launcher_log::info(step);
     }
-    // The one-time native-consent migration, before any command can install or build a
-    // native mod: mods turned on now are grandfathered, later arrivals are not.
-    // Best effort here: a build or a pack install runs the migration again and refuses to
-    // proceed when its save fails, so nothing builds on an unpersisted migration.
-    let _ = horizon_launcher::native_status::migrate_native_consents_on_disk();
+    // Displaying or editing preferences must let the command handle settings read errors.
+    // Selecting a version still needs the instance migration, like other instance commands.
+    let settings_only = match &command {
+        Cmd::Settings { key, .. } => key.as_deref() != Some("selected-version"),
+        Cmd::GameArgs { .. } => true,
+        _ => false,
+    };
+    if !settings_only {
+        // A build or a pack install retries this migration and requires its save to succeed.
+        let _ = horizon_launcher::native_status::migrate_native_consents_on_disk();
+    }
     held_update::finish_started();
-    let result = instances::absorb_held_selection().and_then(|()| match command {
+    let migration = if settings_only {
+        Ok(())
+    } else {
+        instances::absorb_held_selection()
+    };
+    let result = migration.and_then(|()| match command {
         Cmd::Mcp | Cmd::AgentConfig { .. } if no_ai => Err(horizon_platform::no_ai::REFUSAL.into()),
         Cmd::Mcp => crate::mcp::serve().map(|()| 0),
         command => {
@@ -1876,20 +1887,26 @@ fn execute(command: Cmd, as_json: bool) -> Result<i32, String> {
             println!("Then ask your agent to say hello: it can call the links tool, or play.");
         }
         Cmd::Settings { key, value } => {
-            let mut settings = backend::Settings::load();
-            if let Some(key) = key {
+            let settings = if let Some(key) = key {
                 let value = value.ok_or("settings KEY VALUE: the value is missing")?;
                 if key == "selected-version" {
+                    let settings = backend::Settings::load();
                     instances::use_version(&value)?;
+                    settings
                 } else {
-                    set_setting(&mut settings, &key, &value)?;
-                    settings.save()?;
+                    let settings = backend::Settings::edit(|settings| {
+                        set_setting(settings, &key, &value)?;
+                        Ok(true)
+                    })?;
                     horizon_launcher::proxy::announce(
                         settings.proxy.clone(),
                         settings.custom_cert_path.clone(),
                     );
+                    settings
                 }
-            }
+            } else {
+                backend::Settings::load()
+            };
             let all = settings_json(&settings);
             if as_json {
                 json(all);
@@ -1900,11 +1917,14 @@ fn execute(command: Cmd, as_json: bool) -> Result<i32, String> {
             }
         }
         Cmd::GameArgs { args } => {
-            let mut settings = backend::Settings::load();
-            if let Some(line) = args {
-                settings.game_args = line;
-                settings.save()?;
-            }
+            let settings = if let Some(line) = args {
+                backend::Settings::edit(|settings| {
+                    settings.game_args = line;
+                    Ok(true)
+                })?
+            } else {
+                backend::Settings::load()
+            };
             let line = settings.game_args;
             if as_json {
                 json(serde_json::json!({

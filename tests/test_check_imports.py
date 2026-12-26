@@ -4,6 +4,7 @@ from pathlib import Path
 import struct
 import tempfile
 import unittest
+from unittest import mock
 
 from tools import check_imports
 
@@ -98,6 +99,11 @@ class MalformedBinaryTests(unittest.TestCase):
             bad.write_bytes(b"MZ" + b"\0" * 128)
             good = Path(folder) / "good"
             good.write_bytes(elf("/lib64/ld-linux-x86-64.so.2", []))
-            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-                verdicts = [check_imports.check(p) for p in (bad, good)]
-        self.assertEqual(verdicts, [False, True])
+            out, err = io.StringIO(), io.StringIO()
+            with (mock.patch("sys.argv", ["check_imports", str(bad), str(good)]),
+                  contextlib.redirect_stdout(out), contextlib.redirect_stderr(err),
+                  self.assertRaises(SystemExit) as result):
+                check_imports.main()
+        self.assertEqual(result.exception.code, 1)
+        self.assertIn(str(bad), err.getvalue())
+        self.assertIn(str(good), out.getvalue())

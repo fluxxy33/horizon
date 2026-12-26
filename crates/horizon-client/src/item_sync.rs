@@ -123,7 +123,7 @@ fn glider_and_slot(
     let Some((added, removed)) = data
         .wire
         .patch()
-        .and_then(|p| horizon_protocol::item::WirePatch::decode(p).ok())
+        .and_then(|p| decode_patch_of(p, &[component::GLIDER, component::EQUIPPABLE]))
     else {
         return (glider, slot);
     };
@@ -159,7 +159,7 @@ pub fn patched_use(stack: &ItemStack) -> (Option<i32>, bool) {
     let Some((added, _)) = stack
         .data()
         .and_then(|d| d.wire.patch())
-        .and_then(|p| horizon_protocol::item::WirePatch::decode(p).ok())
+        .and_then(|p| decode_patch_of(p, &[component::CONSUMABLE, component::BLOCKS_ATTACKS]))
     else {
         return (None, false);
     };
@@ -246,6 +246,16 @@ pub struct Equippable {
     pub swappable: bool,
 }
 
+/// A server's component patch decoded, when it sets or removes one of `kinds`. Drawing asks
+/// these of every worn and held stack every frame, and a whole decode parses and allocates
+/// every component the patch has.
+fn decode_patch_of(patch: &[u8], kinds: &[i32]) -> Option<(Vec<(i32, Component)>, Vec<i32>)> {
+    use horizon_protocol::item::WirePatch;
+    WirePatch::mentions(patch, kinds)
+        .then(|| WirePatch::decode(patch).ok())
+        .flatten()
+}
+
 /// `stack.get(DataComponents.EQUIPPABLE)`: the item's own, replaced or removed
 /// by the saved components (a command's, a save's), then by the server's patch.
 pub fn equippable(stack: &ItemStack, items: &crate::items::Items) -> Option<Equippable> {
@@ -273,7 +283,7 @@ pub fn equippable(stack: &ItemStack, items: &crate::items::Items) -> Option<Equi
     let Some((added, removed)) = data
         .wire
         .patch()
-        .and_then(|p| horizon_protocol::item::WirePatch::decode(p).ok())
+        .and_then(|p| decode_patch_of(p, &[component::EQUIPPABLE]))
     else {
         return out;
     };
@@ -305,7 +315,7 @@ pub fn equippable_allows(
     let Some((added, _)) = stack
         .data()
         .and_then(|data| data.wire.patch())
-        .and_then(|p| horizon_protocol::item::WirePatch::decode(p).ok())
+        .and_then(|p| decode_patch_of(p, &[component::EQUIPPABLE]))
     else {
         return allows;
     };
@@ -403,7 +413,7 @@ pub fn consumable(stack: &ItemStack, items: &crate::items::Items) -> Option<Item
     let Some((added, removed)) = data
         .wire
         .patch()
-        .and_then(|p| horizon_protocol::item::WirePatch::decode(p).ok())
+        .and_then(|p| decode_patch_of(p, &[component::CONSUMABLE]))
     else {
         return out;
     };
@@ -889,17 +899,41 @@ fn components_tag(
             Component::WrittenBook(b)
                 if creative.is_some()
                     && (!(0..=3).contains(&b.generation)
-                        || b.title.encode_utf16().count() > 32) =>
+                        || b.title.encode_utf16().count() > 32
+                        || b.title_filtered
+                            .as_ref()
+                            .is_some_and(|t| t.encode_utf16().count() > 32)) =>
             {
                 return None;
             }
-            Component::WrittenBook(b) => Tag::compound([
-                ("title", Tag::String(b.title.as_str().into())),
-                ("author", Tag::String(b.author.as_str().into())),
-                ("generation", Tag::Int(b.generation)),
-                ("pages", Tag::List(b.pages.clone())),
-                ("resolved", Tag::Byte(i8::from(b.resolved))),
-            ]),
+            Component::WrittenBook(b) => {
+                let filterable = |raw: Tag, filtered: Option<Tag>| {
+                    Tag::compound(
+                        [("raw", raw)]
+                            .into_iter()
+                            .chain(filtered.map(|f| ("filtered", f))),
+                    )
+                };
+                let title = filterable(
+                    Tag::String(b.title.as_str().into()),
+                    b.title_filtered.as_deref().map(|f| Tag::String(f.into())),
+                );
+                let pages = b
+                    .pages
+                    .iter()
+                    .enumerate()
+                    .map(|(i, page)| {
+                        filterable(page.clone(), b.pages_filtered.get(i).cloned().flatten())
+                    })
+                    .collect();
+                Tag::compound([
+                    ("title", title),
+                    ("author", Tag::String(b.author.as_str().into())),
+                    ("generation", Tag::Int(b.generation)),
+                    ("pages", Tag::List(pages)),
+                    ("resolved", Tag::Byte(i8::from(b.resolved))),
+                ])
+            }
             Component::Fireworks { flight, explosions } => Tag::compound([
                 ("flight_duration", Tag::Byte(*flight as i8)),
                 (

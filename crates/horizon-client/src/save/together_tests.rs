@@ -715,3 +715,46 @@ fn a_whole_record_cannot_pass_an_edit_waiting_for_submission() {
     assert!(disk.try_load_entities(a.0, a.1).unwrap().is_empty());
     assert_eq!(disk.load_entities(b.0, b.1), [cart(2, 4)]);
 }
+
+/// A mod's entity, whose mob riders have a list of their own.
+fn robot(id: i32, riders: Vec<Tag>, mobs: Vec<Tag>) -> Tag {
+    let mut robot = entity(id, "robot", vec![], riders);
+    if let Tag::Compound(fields) = &mut robot {
+        fields.insert("id".into(), Tag::String("mymod:robot".into()));
+        if !mobs.is_empty() {
+            fields.insert("HorizonMobPassengers".into(), Tag::List(mobs));
+        }
+    }
+    robot
+}
+
+#[test]
+fn riders_of_a_mods_entity_stay_in_the_list_they_were_in() {
+    let mob = |id, riders| entity(id, "mob", vec![], riders);
+    let inner = |mobs| robot(2, vec![mob(7, vec![])], mobs);
+    let tree = robot(
+        1,
+        vec![inner(vec![mob(3, vec![]), mob(4, vec![])])],
+        vec![mob(5, vec![mob(6, vec![])]), mob(8, vec![])],
+    );
+    // Only a mod's entity has that list: elsewhere the key is data nobody reads.
+    let mut cart = mob(9, vec![]);
+    if let Tag::Compound(fields) = &mut cart {
+        let other = Tag::List(vec![mob(3, vec![])]);
+        fields.insert("HorizonMobPassengers".into(), other);
+    }
+    let mut ids = HashSet::new();
+    tree_uuids(&tree, &mut ids);
+    assert_eq!(ids, (1..=8).map(uuid).collect());
+    let mut ids = HashSet::new();
+    tree_uuids(&cart, &mut ids);
+    assert_eq!(ids, HashSet::from([uuid(9)]));
+    let edit = EntityEdit {
+        remove: HashSet::from([uuid(3), uuid(5)]),
+        add: vec![],
+    };
+    let stored = vec![tree, cart.clone()];
+    let (_, full) = edited(&[StoredEdit { stored, edit }]).remove(0);
+    let left = robot(1, vec![inner(vec![mob(4, vec![])])], vec![mob(8, vec![])]);
+    assert_eq!(full, [left, cart, mob(6, vec![])]);
+}
