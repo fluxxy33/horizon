@@ -198,6 +198,11 @@ impl Game<'_> {
     }
     /// `BeaconBlockEntity.tick` of the beacon at `key`.
     pub(super) fn tick_beacon_at(&mut self, key: (i32, i32, i32)) {
+        // Only every 80th tick changes the levels, and with them runs the effects,
+        // the sounds and the advancement.
+        if self.world.game_time % 80 != 0 && self.tick_beacon_in_place(key, false) {
+            return;
+        }
         let Some((lease, BlockEntity::Beacon(mut b))) = self.world.block_entities.take(&key) else {
             return;
         };
@@ -220,6 +225,9 @@ impl Game<'_> {
             .map(|(k, _)| *k)
             .collect();
         for key in keys {
+            if self.tick_beacon_in_place(key, true) {
+                continue;
+            }
             let Some((lease, BlockEntity::Beacon(mut b))) = self.world.block_entities.take(&key)
             else {
                 continue;
@@ -227,6 +235,26 @@ impl Game<'_> {
             self.tick_beacon(key, &mut b, true);
             self.world.block_entities.put(lease, BlockEntity::Beacon(b));
         }
+    }
+    /// Ticks a beacon that stays in the map, its state out of it for the while.
+    /// Taking the block entity out and putting it back costs several times the
+    /// tick itself with thousands of beacons. For ticks that run nothing which
+    /// could replace the block entity. False, with nothing done, when a mod
+    /// listens to the colour hook: it must read no block entity here while the
+    /// beacon ticks.
+    fn tick_beacon_in_place(&mut self, key: (i32, i32, i32), client: bool) -> bool {
+        if mod_api::__private::has_scoped_hook(mod_api::HookId::BeaconColorMultiplier) {
+            return false;
+        }
+        let Some(BlockEntity::Beacon(slot)) = self.world.block_entities.get_mut(&key) else {
+            return true;
+        };
+        let mut b = std::mem::take(&mut **slot);
+        self.tick_beacon(key, &mut b, client);
+        if let Some(BlockEntity::Beacon(slot)) = self.world.block_entities.get_mut(&key) {
+            **slot = b;
+        }
+        true
     }
     fn tick_beacon(&mut self, (x, y, z): (i32, i32, i32), b: &mut Beacon, client: bool) {
         let mut check = if b.last_check_y < y {
@@ -905,6 +933,55 @@ mod tests {
             beam(&BlockEntity::Beacon(Box::new(b))),
             Some(&[(0xFFFFFF, 10)][..])
         );
+    }
+    /// A beacon ticked where it lies walks its beam and counts its pyramid as
+    /// one taken out of the map does, on the 80th tick and between.
+    #[test]
+    #[ignore = "daily"]
+    fn a_beacon_builds_its_beam_and_levels_on_both_sides() {
+        let mut resources = None;
+        let mut game = super::super::game_tests::tests::server_game(&mut resources);
+        let registry = game.pack.assets.registry;
+        let state = |name: &str| registry.default_state(name).unwrap();
+        let mut chunk = horizon_client::chunk::Chunk::empty(0, 0);
+        chunk.lit = true;
+        game.world.chunks.insert((0, 0), std::sync::Arc::new(chunk));
+        for x in 3..=5 {
+            for z in 3..=5 {
+                game.world
+                    .set(x, 63, z, state("minecraft:iron_block"))
+                    .unwrap();
+            }
+        }
+        game.world.set(4, 64, 4, state("minecraft:beacon")).unwrap();
+        game.world
+            .set(4, 66, 4, state("minecraft:red_stained_glass"))
+            .unwrap();
+        game.world
+            .block_entities
+            .insert((4, 64, 4), BlockEntity::Beacon(Box::default()));
+        for client in [false, true] {
+            game.world
+                .block_entities
+                .insert((4, 64, 4), BlockEntity::Beacon(Box::default()));
+            for _ in 0..200 {
+                game.world.game_time += 1;
+                if client {
+                    game.client_tick_beacons();
+                } else {
+                    game.tick_beacon_at((4, 64, 4));
+                }
+            }
+            let Some(BlockEntity::Beacon(b)) = game.world.block_entities.get(&(4, 64, 4)) else {
+                panic!("the beacon left the map");
+            };
+            assert_eq!(b.levels, 1, "client {client}");
+            assert_eq!(
+                b.sections,
+                vec![(DYE[0], 2), (DYE[14], 2)],
+                "client {client}"
+            );
+        }
     }
     /// The frustum test must never drop a beam that has a vertex in view: its box
     /// holds every vertex, the far radius and each section included.

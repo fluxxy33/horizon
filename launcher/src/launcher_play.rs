@@ -1048,49 +1048,94 @@ impl Launcher {
     /// `renew_due`: renew a token with less than [`account::RENEW_AHEAD`] left, ahead of Play.
     pub(crate) fn load_auth_statuses(&mut self, renew_due: bool) {
         self.auth_checked = Some(Instant::now());
+        let mut jobs = Vec::new();
         for account in self.accounts.accounts.clone() {
             let Some(generation) = self.begin_auth_job(&account.uuid) else {
                 continue;
             };
-            let tx = self.tx.clone();
-            std::thread::spawn(move || {
-                let progress = |phase| {
-                    let _ = tx.send(Msg::AccountProgress(
-                        account.uuid.clone(),
-                        generation,
-                        phase,
-                    ));
-                };
-                progress(account::session::Phase::Keychain);
-                let store = account::store();
-                let refreshed = {
-                    let mut status =
-                        account::session::status_with_progress(store, &account.uuid, &progress);
-                    let mut profile_changed = false;
-                    if renew_due
-                        && account::session::renew_ahead(&status, account::session::now_secs())
-                    {
-                        if let Ok(refreshed) = account::session::refresh_with_progress_tracked(
-                            &account.uuid,
-                            &progress,
-                        ) {
-                            status = refreshed.status;
-                            profile_changed = refreshed.profile_changed;
-                        }
-                    }
-                    account::session::Refreshed {
-                        status,
-                        profile_changed,
-                    }
-                };
-                let _ = tx.send(account_status_message(
-                    account.uuid,
-                    generation,
-                    refreshed,
-                    false,
-                ));
-            });
+            jobs.push((account, generation));
         }
+        if jobs.is_empty() {
+            return;
+        }
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let store = account::store();
+            let uuids: Vec<String> = jobs.iter().map(|(a, _)| a.uuid.clone()).collect();
+            let generations: HashMap<String, u64> = jobs
+                .iter()
+                .map(|(a, generation)| (a.uuid.clone(), *generation))
+                .collect();
+            for (account, generation) in &jobs {
+                let _ = tx.send(Msg::AccountProgress(
+                    account.uuid.clone(),
+                    *generation,
+                    account::session::Phase::Keychain,
+                ));
+            }
+            let statuses =
+                account::session::statuses_with_progress(store, &uuids, &|uuid, phase| {
+                    if let Some(&generation) = generations.get(uuid) {
+                        let _ = tx.send(Msg::AccountProgress(uuid.to_string(), generation, phase));
+                    }
+                });
+            let now = account::session::now_secs();
+            for ((account, generation), status) in jobs.into_iter().zip(statuses) {
+                if renew_due && account::session::renew_ahead(&status, now) {
+                    let renewal_tx = tx.clone();
+                    let uuid = account.uuid.clone();
+                    let progress_uuid = account.uuid.clone();
+                    let fallback_uuid = account.uuid.clone();
+                    let fallback = account::session::Refreshed {
+                        status: status.clone(),
+                        profile_changed: false,
+                    };
+                    let spawned = std::thread::Builder::new()
+                        .name("account-renewal".into())
+                        .spawn(move || {
+                            let progress = |phase| {
+                                let _ = renewal_tx.send(Msg::AccountProgress(
+                                    progress_uuid.clone(),
+                                    generation,
+                                    phase,
+                                ));
+                            };
+                            let refreshed = match account::session::refresh_with_progress_tracked(
+                                &uuid, &progress,
+                            ) {
+                                Ok(refreshed) => refreshed,
+                                Err(_) => account::session::Refreshed {
+                                    status,
+                                    profile_changed: false,
+                                },
+                            };
+                            let _ = renewal_tx
+                                .send(account_status_message(uuid, generation, refreshed, false));
+                        });
+                    // A failed spawn still completes the reservation for the accounts
+                    // after it, as the old per-account threads did: without this send the
+                    // account and every later one stay `auth_busy` for the run.
+                    if spawned.is_err() {
+                        let _ = tx.send(account_status_message(
+                            fallback_uuid,
+                            generation,
+                            fallback,
+                            false,
+                        ));
+                    }
+                } else {
+                    let _ = tx.send(account_status_message(
+                        account.uuid,
+                        generation,
+                        account::session::Refreshed {
+                            status,
+                            profile_changed: false,
+                        },
+                        false,
+                    ));
+                }
+            }
+        });
     }
 
     /// Asks the services again whether `uuid` owns the game, after a Play that started on its kept

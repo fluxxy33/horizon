@@ -1684,8 +1684,16 @@ pub fn template_from(tag: &Tag) -> Option<ItemStack> {
     decode_template(tag, false)
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEMPLATE_DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn decode_template(tag: &Tag, disk: bool) -> Option<ItemStack> {
     use horizon_world::datafix::dynamic::namespaced;
+
+    #[cfg(test)]
+    TEMPLATE_DECODES.set(TEMPLATE_DECODES.get() + 1);
 
     match tag {
         Tag::String(id) => Some(ItemStack::new(&namespaced(&id.to_string_lossy()), 1)),
@@ -3120,6 +3128,8 @@ fn decode_component_patch(
     let (writable_pages, writable_filtered) = seen
         .writable_book_content
         .map_or_else(|| (Vec::new(), Vec::new()), writable_pages_from_tag);
+    // Keep references until we know whether the raw fallback is needed.
+    let mut unread_container_entries = Vec::new();
     let mut data = StackData {
         damage_set: damage == 0 && c.get("minecraft:damage").is_some(),
         enchantments: read_levels(c.get("minecraft:enchantments")),
@@ -3225,9 +3235,11 @@ fn decode_component_patch(
                 let mut slots = BTreeMap::new();
                 for entry in list {
                     let Some(slot) = entry.get("slot").and_then(int) else {
+                        unread_container_entries.push(entry);
                         continue;
                     };
                     let Some(item) = entry.get("item").and_then(template) else {
+                        unread_container_entries.push(entry);
                         continue;
                     };
                     let slot = slot.clamp(0, 255) as u8;
@@ -3280,23 +3292,10 @@ fn decode_component_patch(
                 && key != "minecraft:damage"
                 && !data.sets_component(&key)
             {
-                // An empty typed container keeps the raw list in `other` so
-                // an unrepresented or malformed patch round-trips. Drop the
-                // entries the decoder did represent, including air entries
-                // that cleared a slot, so the encoder cannot write them back.
-                let value = if key == "minecraft:container" {
-                    match v {
-                        Tag::List(list) => Tag::List(
-                            list.iter()
-                                .filter(|entry| {
-                                    entry.get("slot").and_then(int).is_none()
-                                        || entry.get("item").and_then(template).is_none()
-                                })
-                                .cloned()
-                                .collect(),
-                        ),
-                        _ => canonical_other_component(&key, v),
-                    }
+                // Preserve an explicit empty list and any unreadable entries.
+                // Successfully decoded entries (including slot clears) stay out.
+                let value = if key == "minecraft:container" && matches!(v, Tag::List(_)) {
+                    Tag::List(unread_container_entries.drain(..).cloned().collect())
                 } else {
                     canonical_other_component(&key, v)
                 };
@@ -4124,6 +4123,84 @@ mod tests {
                 r#"{"minecraft:max_stack_size":1,"minecraft:custom_data":{max_stack_size:100}}"#
             )),
         );
+    }
+
+    #[test]
+    fn container_decodes_each_nested_template_once() {
+        let mut item = Tag::compound([("id", Tag::String("minecraft:air".into()))]);
+        for level in 1..=8 {
+            let id = if level == 8 {
+                "minecraft:chest"
+            } else {
+                "minecraft:air"
+            };
+            let entry = Tag::compound([("slot", Tag::Int(0)), ("item", item)]);
+            item = Tag::compound([
+                ("id", Tag::String(id.into())),
+                (
+                    "components",
+                    Tag::compound([("minecraft:container", Tag::List(vec![entry]))]),
+                ),
+            ]);
+        }
+        TEMPLATE_DECODES.set(0);
+        let stack = crate::item_nbt::item_from_nbt(&item).unwrap();
+        assert_eq!(TEMPLATE_DECODES.get(), 8);
+        assert!(stack.container().is_empty());
+    }
+
+    #[test]
+    fn container_keeps_only_unreadable_entries_when_no_slots_survive() {
+        use crate::item_nbt::{item_from_nbt, item_to_nbt};
+        use horizon_core::nbt::{Limits, parse_snbt, write_network};
+
+        let chest = |contents: &str| {
+            parse_snbt(&format!(
+                r#"{{id:"minecraft:chest",count:1,components:{{"minecraft:container":{contents}}}}}"#
+            )).unwrap().0
+        };
+        let bytes = |tag: &Tag| write_network(tag, Limits::default()).unwrap();
+        for (input, slots, saved) in [
+            ("[]", vec![], "[]"),
+            (r#"[{slot:1,item:"air"}]"#, vec![], "[]"),
+            (
+                r#"[{slot:2,item:"dirt"},{item:"stick"},{slot:2,item:"air"},
+                    {slot:3,item:{id:"sand",count:0}},{slot:5}]"#,
+                vec![],
+                r#"[{item:"stick"},{slot:3,item:{id:"sand",count:0}},{slot:5}]"#,
+            ),
+            (
+                r#"[{slot:5,item:"dirt"},{slot:1,item:"sand"},{slot:5,item:"air"},
+                    {slot:2,item:"stone"},{slot:1,item:{id:"dirt",count:2}},
+                    {slot:2,item:{id:"stick",count:100}},{slot:4}]"#,
+                vec![(1, "minecraft:dirt", 2), (2, "minecraft:stone", 1)],
+                r#"[{slot:1,item:{id:"minecraft:dirt",count:2}},{slot:2,item:{id:"minecraft:stone"}}]"#,
+            ),
+            (
+                r#"[{slot:256,item:"air"},{slot:255,item:"stone"},{slot:-1,item:"stick"}]"#,
+                vec![(0, "minecraft:stick", 1), (255, "minecraft:stone", 1)],
+                r#"[{slot:0,item:{id:"minecraft:stick"}},{slot:255,item:{id:"minecraft:stone"}}]"#,
+            ),
+            (r#"{unexpected:1b}"#, vec![], r#"{unexpected:1b}"#),
+        ] {
+            let stack = item_from_nbt(&chest(input)).unwrap();
+            let actual: Vec<_> = stack
+                .container()
+                .iter()
+                .map(|(slot, item)| (*slot, &*item.item, item.count))
+                .collect();
+            assert_eq!(actual, slots, "{input}");
+            let other = if slots.is_empty() {
+                vec![(
+                    "minecraft:container".to_owned(),
+                    parse_snbt(saved).unwrap().0,
+                )]
+            } else {
+                vec![]
+            };
+            assert_eq!(stack.data().unwrap().other, other, "{input}");
+            assert_eq!(bytes(&item_to_nbt(&stack)), bytes(&chest(saved)), "{input}");
+        }
     }
 
     #[test]

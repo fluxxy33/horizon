@@ -295,13 +295,9 @@ pub(super) async fn open_adapter(
     }
     let device_lost = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let lost = device_lost.clone();
+    let driver = super::output::window_driver(&info);
     device.set_device_lost_callback(move |reason, message| {
-        // A device destroyed on purpose was not lost.
-        if reason == wgpu::DeviceLostReason::Destroyed {
-            return;
-        }
-        log::warn!("Horizon renderer: the graphics device was lost ({reason:?}: {message})");
-        lost.store(true, std::sync::atomic::Ordering::Relaxed);
+        device_loss(&lost, &driver, reason, &message);
     });
     let configured = match (surface, caps) {
         (Some(surface), Some(caps)) => Some(
@@ -327,6 +323,22 @@ pub(super) async fn open_adapter(
         configured,
     })
 }
+
+fn device_loss(
+    lost: &std::sync::atomic::AtomicBool,
+    driver: &str,
+    reason: wgpu::DeviceLostReason,
+    message: &str,
+) {
+    // A device destroyed on purpose was not lost.
+    if reason == wgpu::DeviceLostReason::Destroyed {
+        return;
+    }
+    crate::crash::record_device_loss(driver, reason, message);
+    log::warn!("Horizon renderer: the graphics device was lost ({reason:?}: {message})");
+    lost.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Logs a sprite split below the CPU's (the GPU's limit), and warns when Metal's arrays grew
 /// past 512 layers (#12155), so a big pack's texture-corruption report ties to it (#8471).
 pub(super) fn log_sprite_split(info: &wgpu::AdapterInfo, split: u32, layers: u32) {
@@ -342,6 +354,33 @@ pub(super) fn log_sprite_split(info: &wgpu::AdapterInfo, split: u32, layers: u32
 #[cfg(test)]
 mod tests {
     use super::{AdapterChoice, pick_adapter};
+
+    #[test]
+    fn crash_report_keeps_the_first_device_loss_across_recovery() {
+        use wgpu::DeviceLostReason::{Destroyed, Unknown};
+        let lost = std::sync::atomic::AtomicBool::new(false);
+        super::device_loss(&lost, "Vulkan GPU", Unknown, "reset\nwhile drawing");
+        super::device_loss(&lost, "Dx12 GPU", Unknown, "removed");
+        super::device_loss(&lost, "Gl GPU", Destroyed, "shutdown");
+        let details = crate::crash::system_details("client");
+        crate::crash::clear_detail("First graphics device loss");
+        crate::crash::clear_detail("Latest graphics device loss");
+        assert!(
+            details
+                .iter()
+                .any(|(key, value)| key == "First graphics device loss"
+                    && value.contains("Vulkan GPU")
+                    && value.contains("Unknown: reset while drawing"))
+        );
+        assert!(
+            details
+                .iter()
+                .any(|(key, value)| key == "Latest graphics device loss"
+                    && value.contains("Dx12 GPU")
+                    && value.contains("Unknown: removed"))
+        );
+    }
+
     /// #13493: a hybrid laptop under Wayland. The NVIDIA GPU can't present to the window,
     /// so the integrated GPU that drives the compositor is next, never the one that failed.
     #[test]

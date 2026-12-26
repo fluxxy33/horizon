@@ -378,6 +378,14 @@ impl Fields {
                 for (field, registry) in [("floats", Registry::Float), ("colors", Registry::Int)] {
                     if let Some(entries) = value[field]["values"].as_array() {
                         for (index, entry) in entries.iter().enumerate() {
+                            // COLOR_PROVIDER_CODEC also accepts a literal RGB vector.
+                            if field == "colors"
+                                && let Some(rgb) = entry.as_array()
+                                && rgb.len() == 3
+                                && rgb.iter().all(Value::is_number)
+                            {
+                                continue;
+                            }
                             self.holder(
                                 entry,
                                 registry,

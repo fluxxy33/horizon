@@ -718,3 +718,46 @@ fn a_mod_predicate_leading_into_a_cycle_survives_the_override_being_skipped() {
     skipped.restore("predicate", &mut predicates);
     assert_eq!(predicates["p:b"], truth());
 }
+
+#[test]
+fn loot_pack_binds_model_color_providers_alongside_rgb_triples() {
+    use horizon_assets::resource_source::Resource;
+    let load = |colors: Value| {
+        let table = json!({"pools":[{"rolls":1,"entries":[{
+            "type":"minecraft:item","name":"minecraft:stick",
+            "modifier":{"type":"minecraft:set_custom_model_data",
+                "colors":{"mode":"append","values":colors}}
+        }]}]});
+        let file = Resource::bytes(table.to_string().into_bytes());
+        let source =
+            ResourceSource::indexed([("data/p/loot_table/color.json".into(), file)].into());
+        let world = DataPack::from_source("world".into(), source);
+        check(
+            &[&world],
+            Registries::default(),
+            &LoadConditions::default(),
+            &ModData {
+                source: &ResourceSource::default(),
+                root: std::path::Path::new(""),
+            },
+            &BTreeMap::new(),
+            &mut Default::default(),
+        )
+    };
+    load(json!([
+        [1, 0, 0],
+        [0, 1, 0],
+        [0.2, 0.4, 0.6],
+        [0.5, 0, 1],
+        65280
+    ]))
+    .unwrap();
+    for invalid in [
+        json!([1, 0]),
+        json!([1, 0, 0, 1]),
+        json!([0, "red", 0]),
+        json!("p:missing"),
+    ] {
+        assert!(load(json!([[1, 0, 0], invalid])).is_err(), "{invalid}");
+    }
+}
