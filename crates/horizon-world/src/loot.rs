@@ -709,6 +709,47 @@ pub fn level_value(v: &Value, level: i32) -> f32 {
         _ => 0.,
     }
 }
+/// `EnchantmentValueEffect.process`.
+pub fn apply_value_effect(
+    effect: &Value,
+    level: i32,
+    random: &mut impl RandomSource,
+    value: f32,
+) -> f32 {
+    use horizon_core::jmath;
+    let read = |field: &str| level_value(&effect[field], level);
+    match effect["type"].as_str().unwrap_or("") {
+        "minecraft:add" => value + read("value"),
+        "minecraft:multiply" => value * read("factor"),
+        "minecraft:set" => read("value"),
+        "minecraft:exponential" => {
+            let factor = jmath::pow(read("base").into(), read("exponent").into());
+            (f64::from(value) * factor) as f32
+        }
+        "minecraft:remove_binomial" => {
+            let p = read("chance");
+            // Normal approximation for large counts (written as vanilla's negated tests).
+            let large = value > 128.0 && value * p >= 20.0 && value * (1.0 - p) >= 20.0;
+            let removed = if large {
+                let miu = f64::from(value * p).floor();
+                let sigma = f64::from(value * p * (1.0 - p)).sqrt();
+                (jmath::round(miu + random.next_gaussian() * sigma) as i32).clamp(0, value as i32)
+            } else {
+                // One draw for each `i < value`: a fraction counts as a whole one.
+                (0..value.ceil() as i32)
+                    .filter(|_| random.next_float() < p)
+                    .count() as i32
+            };
+            value - removed as f32
+        }
+        "minecraft:all_of" => effect["effects"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .fold(value, |v, e| apply_value_effect(e, level, random, v)),
+        _ => value,
+    }
+}
 /// `MinMaxBounds.Ints.matches` (a number or `{min, max}`).
 /// `CustomDataPredicate` (`NbtPredicate.matches`): `pattern` is a typed
 /// subset of the stack's custom data (`CustomData.matchedBy`,
@@ -1467,22 +1508,6 @@ fn loot_stack_template(stack: &LootStack) -> Tag {
     Tag::compound(fields)
 }
 
-/// `EnchantmentValueEffect.process` for an `equipment_drops` effect. The random
-/// `remove_binomial` counts whole units, so it leaves a chance below 1 alone.
-fn drop_chance_effect(effect: &Value, level: i32, chance: f32) -> f32 {
-    match effect["type"].as_str().unwrap_or("") {
-        "minecraft:add" => chance + level_value(&effect["value"], level),
-        "minecraft:multiply" => chance * level_value(&effect["factor"], level),
-        "minecraft:set" => level_value(&effect["value"], level),
-        "minecraft:all_of" => effect["effects"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .fold(chance, |chance, e| drop_chance_effect(e, level, chance)),
-        _ => chance,
-    }
-}
-
 impl LootStack {
     /// The stack's component patch as saved: the modelled fields, then the patch over them.
     pub fn patch(&self) -> horizon_core::nbt::Compound {
@@ -1988,7 +2013,14 @@ impl LootData {
     }
     /// `EnchantmentHelper.processEquipmentDropChance`: the victim's and the
     /// attacker's `equipment_drops` effects (Looting) applied to `chance`.
-    pub fn equipment_drop_chance(&self, params: &EntityLootParams, chance: f32) -> f32 {
+    /// `random` is the victim's; vanilla rolls the effects with it and their requirements
+    /// with the level's, which no caller has at hand here.
+    pub fn equipment_drop_chance(
+        &self,
+        params: &EntityLootParams,
+        chance: f32,
+        random: &mut impl RandomSource,
+    ) -> f32 {
         // Enchantment.damageContext: the victim's position as ORIGIN, no
         // luck and no killing player. Each effect's own level is carried
         // as ENCHANTMENT_LEVEL while its requirements are evaluated (in
@@ -2004,7 +2036,7 @@ impl LootData {
         let mut c = Context {
             query: query::current_query(),
             data: self,
-            random: &mut LegacyRandom::new(0),
+            random,
             biome: None,
             visited: Vec::new(),
             luck: 0.0,
@@ -2745,7 +2777,7 @@ impl<'a, R: RandomSource> Context<'a, '_, R> {
                     {
                         continue;
                     }
-                    *chance = drop_chance_effect(&effect["effect"], *level, *chance);
+                    *chance = apply_value_effect(&effect["effect"], *level, self.random, *chance);
                 }
             }
         }
@@ -7724,6 +7756,21 @@ mod damage_context_tests {
                            "amount":{"type":"minecraft:linear","base":0.0,"per_level_above_first":0.5}}}}
                     ]}}"#,
             ),
+            (
+                "data/minecraft/enchantment/test_scale.json",
+                r#"{"supported_items":"minecraft:diamond_sword","max_level":3,
+                    "slots":["mainhand"],
+                    "effects":{"minecraft:equipment_drops":[
+                      {"effect":{"type":"minecraft:all_of","effects":[
+                         {"type":"minecraft:multiply","factor":0.5},
+                         {"type":"minecraft:exponential","base":0.5,
+                          "exponent":{"type":"minecraft:linear","base":1.0,"per_level_above_first":1.0}}]},
+                       "enchanted":"victim"},
+                      {"effect":{"type":"minecraft:remove_binomial",
+                         "chance":{"type":"minecraft:lookup","values":[0.0,0.0],"fallback":1.0}},
+                       "enchanted":"victim"}
+                    ]}}"#,
+            ),
         ];
         for (name, text) in files {
             let path = root.join(name);
@@ -7761,7 +7808,7 @@ mod damage_context_tests {
             origin,
             ..Default::default()
         };
-        data.equipment_drop_chance(&params, 0.0)
+        data.equipment_drop_chance(&params, 0.0, &mut LegacyRandom::new(0))
     }
 
     /// At a high origin the location-gated add lands and the
@@ -7773,39 +7820,21 @@ mod damage_context_tests {
         assert_eq!(chance(&data, Some([0.5, 64.0, 0.5])), 0.75);
         assert_eq!(chance(&data, Some([0.5, 0.0, 0.5])), 0.25);
         assert_eq!(chance(&data, None), 0.25);
-    }
-
-    /// A `multiply` effect reads its `factor`, and `all_of` runs each effect in turn:
-    /// 0.25 times 1 + level, then plus 0.125.
-    #[test]
-    fn equipment_drops_multiply_by_the_factor() {
-        let mut data = data();
-        let enchantment = data
-            .enchantments
-            .iter_mut()
-            .find(|e| e.name == "minecraft:test_drop")
-            .unwrap();
-        enchantment.effects = serde_json::json!({"minecraft:equipment_drops": [{
-            "enchanted": "attacker",
-            "effect": {"type": "minecraft:all_of", "effects": [
-                {"type": "minecraft:multiply", "factor":
-                    {"type": "minecraft:linear", "base": 2.0, "per_level_above_first": 1.0}},
-                {"type": "minecraft:add", "value": 0.125},
-            ]},
-        }]});
-        let mut sword = LootStack::new("minecraft:diamond_sword");
-        sword.enchantments = vec![("minecraft:test_drop".to_owned(), 2)];
-        let mut attacker = LootEntity::new("minecraft:player");
-        attacker.equipment = vec![("mainhand".to_owned(), sword)];
-        let params = EntityLootParams {
-            this: LootEntity::new("minecraft:zombie"),
-            damage: Some(LootDamage {
-                source: Some(attacker),
+        // Halved by `multiply`, then times 0.5 to the power of the level. At level 3 the
+        // binomial removes a whole one for the fraction that is left.
+        let scaled = |level| {
+            let mut sword = LootStack::new("minecraft:diamond_sword");
+            sword.enchantments = vec![("minecraft:test_scale".to_owned(), level)];
+            let mut zombie = LootEntity::new("minecraft:zombie");
+            zombie.equipment = vec![("mainhand".to_owned(), sword)];
+            let params = EntityLootParams {
+                this: zombie,
                 ..Default::default()
-            }),
-            ..Default::default()
+            };
+            data.equipment_drop_chance(&params, 1.0, &mut LegacyRandom::new(0))
         };
-        assert_eq!(data.equipment_drop_chance(&params, 0.25), 0.875);
+        assert_eq!(scaled(2), 0.125);
+        assert_eq!(scaled(3), 0.0625 - 1.0);
     }
 
     /// A `time_check` bound of `enchantment_level` in an equipment-drop

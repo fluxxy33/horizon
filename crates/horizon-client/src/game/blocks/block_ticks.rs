@@ -470,7 +470,10 @@ impl Game<'_> {
                             });
                         next = drawn.unwrap_or(scratch.ticking.len());
                     }
-                    for &(x, z) in &scratch.ticking[next..] {
+                    for (at_chunk, &(x, z)) in scratch.ticking.iter().enumerate().skip(next) {
+                        level
+                            .random_tick_sections
+                            .prefetch_ahead(&level.world.chunks, &scratch.ticking[at_chunk..]);
                         // A chunk read with no randomly ticking section, with no block
                         // changed and no chunk loaded or unloaded since: only the
                         // precipitation draws of `tickChunk` are left.

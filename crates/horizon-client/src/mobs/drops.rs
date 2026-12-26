@@ -766,7 +766,7 @@ fn damage_context(this: LootEntity, d: &Death) -> EntityLootParams {
 /// the slot is preserved: none when `dropChances` is 0 (the slot is skipped),
 /// else the chance after `EnchantmentHelper.processEquipmentDropChance`.
 fn slot_chance(
-    m: &Mob,
+    m: &mut Mob,
     d: &Death,
     damage_params: &EntityLootParams,
     slot: &str,
@@ -781,7 +781,8 @@ fn slot_chance(
         .and_then(|x| x.source.as_ref())
         .is_some_and(|a| a.living);
     let after = if living_attacker {
-        d.loot.equipment_drop_chance(damage_params, chance)
+        d.loot
+            .equipment_drop_chance(damage_params, chance, &mut m.random)
     } else {
         chance
     };
