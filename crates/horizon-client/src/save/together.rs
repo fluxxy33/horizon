@@ -470,9 +470,7 @@ impl Running {
 
 fn tree_uuids(tag: &Tag, out: &mut HashSet<Uuid>) {
     out.extend(crate::entity_nbt::uuid(tag));
-    if let Some(Tag::List(riders)) = tag.get("Passengers") {
-        riders.iter().for_each(|rider| tree_uuids(rider, out));
-    }
+    crate::entity_nbt::riders(tag).for_each(|rider| tree_uuids(rider, out));
 }
 
 /// `tag` without the entities in `gone`, which go to `out`. What rode one of them goes to `freed`: it is still in the
@@ -483,23 +481,24 @@ fn without(
     freed: &mut Vec<Tag>,
     out: &mut Vec<Tag>,
 ) -> Option<Tag> {
-    let mut riders = Vec::new();
-    if let Tag::Compound(fields) = &mut tag
-        && let Some(Tag::List(list)) = fields.remove(&"Passengers".into())
-    {
-        riders = (list.into_iter())
-            .filter_map(|rider| without(rider, gone, freed, out))
-            .collect();
+    let leaves = crate::entity_nbt::uuid(&tag).is_some_and(|uuid| gone.contains(&uuid));
+    for &key in crate::entity_nbt::rider_keys(&tag) {
+        if let Tag::Compound(fields) = &mut tag
+            && let Some(Tag::List(list)) = fields.remove(&key.into())
+        {
+            let riders: Vec<Tag> = (list.into_iter())
+                .filter_map(|rider| without(rider, gone, freed, out))
+                .collect();
+            if leaves {
+                freed.extend(riders);
+            } else if !riders.is_empty() {
+                fields.insert(key.into(), Tag::List(riders));
+            }
+        }
     }
-    if crate::entity_nbt::uuid(&tag).is_some_and(|uuid| gone.contains(&uuid)) {
-        freed.extend(riders);
+    if leaves {
         out.push(tag);
         return None;
-    }
-    if !riders.is_empty()
-        && let Tag::Compound(fields) = &mut tag
-    {
-        fields.insert("Passengers".into(), Tag::List(riders));
     }
     Some(tag)
 }

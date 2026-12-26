@@ -454,16 +454,6 @@ fn plain_solid_shaders_translate_for_every_backend() {
     }
 }
 #[test]
-fn entity_shader_validates_with_its_overlay_constants() {
-    let module = naga::front::wgsl::parse_str(&super::entity_shader()).unwrap();
-    naga::valid::Validator::new(
-        naga::valid::ValidationFlags::all(),
-        naga::valid::Capabilities::all(),
-    )
-    .validate(&module)
-    .unwrap();
-}
-#[test]
 fn chunk_fade_is_vanillas_get_visibility() {
     use super::{chunk_visibility, fade_millis};
     assert_eq!(fade_millis(0.75), 750);

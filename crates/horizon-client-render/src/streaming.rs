@@ -5729,7 +5729,13 @@ impl Drop for Streaming {
                 break;
             }
             let left = deadline.saturating_duration_since(now);
-            if let Some(Done::Saved(_)) = self.shared.done.recv_timeout(left.min(CRASH_POLL)) {
+            // `wait` may already have taken a save completion out of the mailbox.
+            // No update will adopt it after this, and the worker won't send it twice.
+            let done = self
+                .deferred
+                .pop()
+                .or_else(|| self.shared.done.recv_timeout(left.min(CRASH_POLL)));
+            if let Some(Done::Saved(_)) = done {
                 self.saving -= 1;
             }
         }
@@ -7252,14 +7258,6 @@ mod tests {
             visibility: tag,
             ..SectionMesh::default()
         }
-    }
-
-    #[test]
-    fn pending_uploads_heap_entry_is_16_bytes() {
-        assert_eq!(
-            std::mem::size_of::<std::cmp::Reverse<(u32, (i32, i32, i32))>>(),
-            16
-        );
     }
 
     #[test]

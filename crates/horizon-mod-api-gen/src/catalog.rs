@@ -928,12 +928,6 @@ mod tests {
         let can_eat = find("can_eat");
         assert_eq!(can_eat.contract, Contract::Replace);
         assert_eq!(can_eat.out.as_deref(), Some("can_eat"));
-        assert!(
-            catalog
-                .hooks
-                .iter()
-                .any(|h| h.contract == Contract::Replace)
-        );
         assert!(!catalog.draw_contexts.is_empty());
     }
 

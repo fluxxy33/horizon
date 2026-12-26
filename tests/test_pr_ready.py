@@ -255,6 +255,18 @@ class PrReadyTests(unittest.TestCase):
         self.assertEqual(popen.call_args.kwargs["env"]["CARGO_BUILD_JOBS"], "4")
         self.assertEqual(step.status, "pass")
 
+    def test_only_the_parity_step_may_build_the_daily_tests(self):
+        # The harnesses run daily tests of horizon-client; no other step does (crates/horizon-test-macros).
+        probe = "import os; print(os.getenv('HORIZON_SKIP_DAILY_TESTS'))"
+        runners = [lambda steps: pr_ready.run_windows(steps, False)]
+        if os.name != "nt":
+            runners.append(lambda steps: pr_ready.run_script(steps, "local", verbose=False))
+        for run in runners:
+            steps = [pr_ready.Step(name, shlex.join([sys.executable, "-c", probe]))
+                     for name in ("tests: horizon-client", "Parity")]
+            run(steps)
+            self.assertEqual([step.output.strip() for step in steps], ["1", "0"])
+
     def test_windows_cargo_tests_default_to_the_fixture_stack_size(self):
         probe = "import os; print(os.getenv('RUST_MIN_STACK'), os.getenv('HORIZON_TEST_RESOURCES'))"
         for supplied, expected in ((None, "16777216"), ("33554432", "33554432")):
@@ -1023,6 +1035,26 @@ class PrReadyTests(unittest.TestCase):
             self.assertIn("=== FAIL: tests/test_gamma.py ===", failing.output)
             self.assertIn("=== tests/test_alpha.py ===", verbose_stderr.getvalue())
             self.assertIn("Failed files: tests/test_gamma.py", verbose_stderr.getvalue())
+
+    def test_quiet_python_failures_keep_case_names_above_a_long_traceback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "test_cases.py").write_text(
+                "import unittest\n"
+                "class Cases(unittest.TestCase):\n"
+                "    def test_error(self): raise ValueError('detail\\n' * 60)\n"
+                "    def test_failure(self): self.fail('short')\n",
+                encoding="utf-8",
+            )
+            step = pr_ready.Step("Python tests", "", summary=pr_ready.unittest_passed)
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                pr_ready.run_python_tests(step, verbose=False, tests_dir=directory)
+            output = stderr.getvalue()
+            self.assertEqual(step.status, "fail")
+            self.assertEqual(output.count("ERROR: test_error"), 1)
+            self.assertEqual(output.count("FAIL: test_failure"), 1)
+            self.assertLess(output.count("detail"), 60)
+            self.assertIn("Failed files:", output)
 
     def test_parallel_python_tests_interrupt_stops_the_tree_and_skips_queued_files(self):
         for verbose in (False, True):

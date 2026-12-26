@@ -21,8 +21,8 @@
 //! networks that sleep while idle.
 use crate::content::resource::{Ends, move_once};
 use crate::{
-    BlockSide, Capability, CapabilityKey, ITEMS, ItemResource, LevelRef, ResourceHandler,
-    ServerHost, Transaction,
+    BlockSide, Capability, CapabilityKey, ITEM_ITEMS, ITEMS, ItemCapabilityKey, ItemResource,
+    LevelRef, ResourceHandler, ServerHost, Transaction,
 };
 use std::marker::PhantomData;
 
@@ -208,6 +208,13 @@ pub(crate) fn default_source(name: &str) -> Option<&'static str> {
     (name == STORAGE.name).then_some(STORAGE_SOURCE.name)
 }
 
+/// The item capability the default [`ITEM_STORAGE`] handler adapts, including its mod
+/// providers and declared `item_container` items: coverage of it is coverage of
+/// [`ITEM_STORAGE`] too.
+pub(crate) fn item_default_source(name: &str) -> Option<&'static str> {
+    (name == ITEM_STORAGE.name).then_some(ITEM_ITEMS.name)
+}
+
 /// Items by kind: a container's or composter port's [`ItemStorage`] as one side reaches it.
 /// The game answers it for every container or port [`ITEMS`] reaches, from those slots; a mod's
 /// bulk store answers it with a provider of its own (`block_entity_capability(&STORAGE, ..)`).
@@ -220,8 +227,35 @@ pub const STORAGE: CapabilityKey<dyn ItemStorage> = CapabilityKey {
         // The game's own slots are asked in one pass each; a mod's ITEMS, slot by slot.
         Some(match slots.owner {
             None => Box::new(GameStorage(at)) as Box<dyn ItemStorage>,
-            Some(_) => Box::new(Slots(slots)),
+            Some(_) => Box::new(Slots::plain(slots)),
         })
+    }),
+    fallback: None,
+    crossing: None,
+    handler: PhantomData,
+};
+
+/// Items by kind at an [`ItemPlace`](crate::ItemPlace): a shulker box, bundle or declared `item_container`'s
+/// [`ItemStorage`]. The game answers it for every item [`ITEM_ITEMS`] reaches, wrapping those
+/// slots; a mod's bulk store item answers it with a provider of its own
+/// (`item_capability(&ITEM_STORAGE, ..)`). An item with slots and a store of its own registers
+/// its provider `before_game`, or the slots answer first.
+pub const ITEM_STORAGE: ItemCapabilityKey<dyn ItemStorage> = ItemCapabilityKey {
+    name: "horizon:item_storage",
+    default: Some(|host, place, stack| {
+        let slots = place.capability(host, &ITEM_ITEMS)?;
+        // A bundle's slot 0 is a shared insertion port whose capacity is the room left,
+        // not a slot total: it is wrapped by the port's rules, as the game's own
+        // ITEM_ITEMS default reaches it (a container component wins over bundle contents).
+        let bundle = crate::backend_of(host).is_some_and(|backend| {
+            backend.item_container_slots(stack).is_none()
+                && backend.item_bundle_slots(stack).is_some()
+        });
+        Some(Box::new(if bundle {
+            Slots::bundle(slots)
+        } else {
+            Slots::plain(slots)
+        }) as Box<dyn ItemStorage>)
     }),
     fallback: None,
     crossing: None,
@@ -303,14 +337,35 @@ impl ItemStorage for GameStorage {
 
 /// [`STORAGE`] over a mod's own [`ITEMS`] handler, asked slot by slot. It inserts as
 /// `SimpleContainer.addItem` orders it: the slots that hold the kind first, then the empty ones.
-struct Slots(Capability<dyn ResourceHandler<ItemResource>>);
+/// A bundle ([`Self::bundle`]) is asked by its port's rules instead: slot 0 takes any kind
+/// while weight room is left, and its capacity is that room, not a slot total to subtract
+/// the contents from again. A handler answering more than it was asked is not capped here:
+/// the excess is handed back, so the move it was part of aborts as
+/// [`StorageError::Overanswered`] instead of committing a capped amount.
+struct Slots {
+    inner: Capability<dyn ResourceHandler<ItemResource>>,
+    bundle: bool,
+}
 
 impl Slots {
+    fn plain(inner: Capability<dyn ResourceHandler<ItemResource>>) -> Self {
+        Self {
+            inner,
+            bundle: false,
+        }
+    }
+    fn bundle(inner: Capability<dyn ResourceHandler<ItemResource>>) -> Self {
+        Self {
+            inner,
+            bundle: true,
+        }
+    }
     /// What slot `index` holds when it holds `resource`.
     fn holds(&self, host: &mut dyn ServerHost, index: usize, resource: &ItemResource) -> bool {
-        self.0.resource(host, index).as_ref() == Some(resource)
+        self.inner.resource(host, index).as_ref() == Some(resource)
     }
-    /// Up to `left` into the slots `pick` chooses, as one slot takes at most `u32::MAX`.
+    /// Up to `left` into the slots `pick` chooses, as one slot takes at most `u32::MAX`:
+    /// the excess a slot answered beyond its ask, if one did.
     fn fill(
         &self,
         host: &mut dyn ServerHost,
@@ -318,16 +373,44 @@ impl Slots {
         resource: &ItemResource,
         left: &mut u64,
         pick: impl Fn(&mut dyn ServerHost, usize) -> bool,
-    ) {
-        for index in 0..self.0.size(host) {
+    ) -> u64 {
+        for index in 0..self.inner.size(host) {
             if *left == 0 {
-                return;
+                return 0;
             }
             if pick(host, index) {
                 let ask = (*left).min(u32::MAX as u64) as u32;
-                *left -= self.0.insert(host, tx, index, resource, ask).min(ask) as u64;
+                let went = self.inner.insert(host, tx, index, resource, ask);
+                if self.inner.checked(went, ask, &index).is_none() {
+                    return (went - ask) as u64;
+                }
+                *left -= went as u64;
             }
         }
+        0
+    }
+    /// Up to `amount` through the bundle's slot-0 port, chunked at `u32::MAX`: how much
+    /// went in, past `amount` when the handler overanswered.
+    fn fill_port(
+        &self,
+        host: &mut dyn ServerHost,
+        tx: &Transaction,
+        resource: &ItemResource,
+        amount: u64,
+    ) -> u64 {
+        let mut left = amount;
+        while left > 0 {
+            let ask = left.min(u32::MAX as u64) as u32;
+            let went = self.inner.insert(host, tx, 0, resource, ask);
+            if self.inner.checked(went, ask, &0usize).is_none() {
+                return (amount - left).saturating_add(went as u64);
+            }
+            if went == 0 {
+                break;
+            }
+            left -= went as u64;
+        }
+        amount - left
     }
 }
 
@@ -338,10 +421,10 @@ impl ItemStorage for Slots {
         resource: &ItemResource,
     ) -> Result<u64, StorageError> {
         let mut held = 0u64;
-        for index in 0..self.0.size(host) {
+        for index in 0..self.inner.size(host) {
             if self.holds(host, index, resource) {
                 held = held
-                    .checked_add(self.0.amount(host, index) as u64)
+                    .checked_add(self.inner.amount(host, index) as u64)
                     .ok_or(StorageError::Overflow)?;
             }
         }
@@ -352,16 +435,21 @@ impl ItemStorage for Slots {
         host: &mut dyn ServerHost,
         resource: &ItemResource,
     ) -> Result<u64, StorageError> {
+        if self.bundle {
+            // The port's capacity is the room left for this kind, whatever the bundle
+            // holds now: not a total to subtract the contents from.
+            return Ok(self.inner.capacity(host, 0, resource) as u64);
+        }
         let mut room = 0u64;
-        for index in 0..self.0.size(host) {
-            let here = match self.0.resource(host, index) {
+        for index in 0..self.inner.size(host) {
+            let here = match self.inner.resource(host, index) {
                 Some(held) if held == *resource => self
-                    .0
+                    .inner
                     .capacity(host, index, resource)
-                    .saturating_sub(self.0.amount(host, index)),
+                    .saturating_sub(self.inner.amount(host, index)),
                 Some(_) => 0,
-                None if self.0.is_valid(host, index, resource) => {
-                    self.0.capacity(host, index, resource)
+                None if self.inner.is_valid(host, index, resource) => {
+                    self.inner.capacity(host, index, resource)
                 }
                 None => 0,
             };
@@ -378,13 +466,23 @@ impl ItemStorage for Slots {
         resource: &ItemResource,
         amount: u64,
     ) -> u64 {
+        if self.bundle {
+            // Slot 0 is the shared insertion port, even when it holds another kind.
+            return self.fill_port(host, tx, resource, amount);
+        }
         let mut left = amount;
-        self.fill(host, tx, resource, &mut left, |host, index| {
+        let excess = self.fill(host, tx, resource, &mut left, |host, index| {
             self.holds(host, index, resource)
         });
-        self.fill(host, tx, resource, &mut left, |host, index| {
-            self.0.resource(host, index).is_none()
+        if excess > 0 {
+            return amount.saturating_add(excess);
+        }
+        let excess = self.fill(host, tx, resource, &mut left, |host, index| {
+            self.inner.resource(host, index).is_none()
         });
+        if excess > 0 {
+            return amount.saturating_add(excess);
+        }
         amount - left
     }
     fn extract(
@@ -395,13 +493,23 @@ impl ItemStorage for Slots {
         amount: u64,
     ) -> u64 {
         let mut left = amount;
-        for index in 0..self.0.size(host) {
+        // A bundle gives only its front stack: slot 0, and only when it holds the kind.
+        let size = if self.bundle {
+            1
+        } else {
+            self.inner.size(host)
+        };
+        for index in 0..size {
             if left == 0 {
                 break;
             }
             if self.holds(host, index, resource) {
                 let ask = left.min(u32::MAX as u64) as u32;
-                left -= self.0.extract(host, tx, index, resource, ask).min(ask) as u64;
+                let came = self.inner.extract(host, tx, index, resource, ask);
+                if self.inner.checked(came, ask, &index).is_none() {
+                    return amount.saturating_add((came - ask) as u64);
+                }
+                left -= came as u64;
             }
         }
         amount - left
@@ -413,11 +521,11 @@ impl ItemStorage for Slots {
         page: &mut StoragePage,
     ) -> Result<Option<u64>, StorageError> {
         page.clear();
-        let size = self.0.size(host);
+        let size = self.inner.size(host);
         let mut index = usize::try_from(cursor).map_err(|_| StorageError::Overflow)?;
         while index < size && page.room() > 0 {
-            if let Some(resource) = self.0.resource(host, index) {
-                let amount = self.0.amount(host, index) as u64;
+            if let Some(resource) = self.inner.resource(host, index) {
+                let amount = self.inner.amount(host, index) as u64;
                 page.push(resource, amount);
             }
             index += 1;
@@ -518,7 +626,7 @@ mod tests {
     use super::*;
     use crate::prelude::ItemsHost;
     use crate::testing::FakeHost;
-    use crate::{HostTransaction, Identifier, ItemStack, Tag};
+    use crate::{Hand, HostTransaction, Identifier, ItemPlace, ItemStack, Tag};
     use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
     use std::hash::BuildHasher;
@@ -942,5 +1050,211 @@ mod tests {
         assert_eq!(counts.len(), 4);
         assert_eq!(counts[&r[0]], 2, "stone of any count is one key");
         assert_eq!(counts[&named], 2, "the patch keys its own entry");
+    }
+
+    /// A bundle's slot handler by its documented port contract: slot 0 is the shared
+    /// insertion port, its capacity is the room left for a kind, and only the front
+    /// stack comes out.
+    struct BundlePort {
+        contents: RefCell<Vec<(ItemResource, u32)>>,
+        room: Cell<u32>,
+    }
+    impl ResourceHandler<ItemResource> for BundlePort {
+        fn size(&self, _: &mut dyn ServerHost) -> usize {
+            self.contents.borrow().len().max(1)
+        }
+        fn resource(&self, _: &mut dyn ServerHost, index: usize) -> Option<ItemResource> {
+            self.contents.borrow().get(index).map(|(r, _)| r.clone())
+        }
+        fn amount(&self, _: &mut dyn ServerHost, index: usize) -> u32 {
+            self.contents.borrow().get(index).map_or(0, |(_, n)| *n)
+        }
+        fn capacity(&self, _: &mut dyn ServerHost, index: usize, _: &ItemResource) -> u32 {
+            if index == 0 { self.room.get() } else { 0 }
+        }
+        fn insert(
+            &self,
+            _: &mut dyn ServerHost,
+            _: &Transaction,
+            index: usize,
+            resource: &ItemResource,
+            amount: u32,
+        ) -> u32 {
+            if index != 0 {
+                return 0;
+            }
+            let went = amount.min(self.room.get());
+            self.room.set(self.room.get() - went);
+            let mut contents = self.contents.borrow_mut();
+            match contents.first_mut() {
+                Some((held, n)) if held == resource => *n += went,
+                _ => contents.insert(0, (resource.clone(), went)),
+            }
+            went
+        }
+        fn extract(
+            &self,
+            _: &mut dyn ServerHost,
+            _: &Transaction,
+            index: usize,
+            resource: &ItemResource,
+            amount: u32,
+        ) -> u32 {
+            let mut contents = self.contents.borrow_mut();
+            match contents.first_mut() {
+                Some((held, n)) if index == 0 && held == resource => {
+                    let came = amount.min(*n);
+                    *n -= came;
+                    came
+                }
+                _ => 0,
+            }
+        }
+    }
+
+    #[test]
+    fn a_bundle_answers_by_kind_through_its_insertion_port() {
+        let (mut host, r) = host_with(&["minecraft:ender_pearl", "minecraft:arrow"]);
+        let (pearl, arrow) = (&r[0], &r[1]);
+        let bundle = |contents: Vec<(ItemResource, u32)>, room: u32| Capability {
+            handler: Box::new(Slots::bundle(Capability {
+                handler: Box::new(BundlePort {
+                    contents: RefCell::new(contents),
+                    room: Cell::new(room),
+                }) as Box<dyn ResourceHandler<ItemResource>>,
+                owner: None,
+            })) as Box<dyn ItemStorage>,
+            owner: None,
+        };
+        // Mixed kinds: 2 arrows in front, room for 15 pearls by weight.
+        let mixed = bundle(vec![(arrow.clone(), 2)], 15);
+        let host_dyn: &mut dyn ServerHost = &mut host;
+        assert_eq!(mixed.space_for(host_dyn, pearl), Ok(15));
+        let went = host_dyn.transaction(|host, tx| Ok::<_, ()>(mixed.insert(host, tx, pearl, 3)));
+        assert_eq!(went, Ok(3), "a different kind goes in through slot 0");
+        assert_eq!(mixed.amount(host_dyn, pearl), Ok(3));
+        assert_eq!(mixed.amount(host_dyn, arrow), Ok(2));
+        // Only the front stack comes out.
+        let came = host_dyn.transaction(|host, tx| Ok::<_, ()>(mixed.extract(host, tx, arrow, 2)));
+        assert_eq!(came, Ok(0));
+        let came = host_dyn.transaction(|host, tx| Ok::<_, ()>(mixed.extract(host, tx, pearl, 2)));
+        assert_eq!(came, Ok(2));
+        // Same kind: capacity is already the room left, not a total to subtract
+        // the 15 held pearls from again.
+        let almost = bundle(vec![(pearl.clone(), 15)], 1);
+        assert_eq!(almost.space_for(host_dyn, pearl), Ok(1));
+        let went = host_dyn.transaction(|host, tx| Ok::<_, ()>(almost.insert(host, tx, pearl, 3)));
+        assert_eq!(went, Ok(1));
+        assert_eq!(almost.amount(host_dyn, pearl), Ok(16));
+    }
+
+    /// A slot handler answering one more than it was asked, either way.
+    struct Overanswers(Option<ItemResource>);
+    impl ResourceHandler<ItemResource> for Overanswers {
+        fn size(&self, _: &mut dyn ServerHost) -> usize {
+            1
+        }
+        fn resource(&self, _: &mut dyn ServerHost, _: usize) -> Option<ItemResource> {
+            self.0.clone()
+        }
+        fn amount(&self, _: &mut dyn ServerHost, _: usize) -> u32 {
+            if self.0.is_some() { 64 } else { 0 }
+        }
+        fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: &ItemResource) -> u32 {
+            64
+        }
+        fn insert(
+            &self,
+            _: &mut dyn ServerHost,
+            _: &Transaction,
+            _: usize,
+            _: &ItemResource,
+            amount: u32,
+        ) -> u32 {
+            amount + 1
+        }
+        fn extract(
+            &self,
+            _: &mut dyn ServerHost,
+            _: &Transaction,
+            _: usize,
+            _: &ItemResource,
+            amount: u32,
+        ) -> u32 {
+            amount + 1
+        }
+    }
+
+    #[test]
+    fn a_wrapped_handler_overanswering_aborts_the_transfer() {
+        let (mut host, r) = host_with(&["minecraft:stone"]);
+        let wrapped = |held: Option<ItemResource>| Capability {
+            handler: Box::new(Slots::plain(Capability {
+                handler: Box::new(Overanswers(held)) as Box<dyn ResourceHandler<ItemResource>>,
+                owner: Some("overmod"),
+            })) as Box<dyn ItemStorage>,
+            owner: Some("overmod"),
+        };
+        let empty = wrapped(None);
+        let full = wrapped(Some(r[0].clone()));
+        let (_, from) = bulk(u64::MAX, &[(&r[0], 100)]);
+        let host: &mut dyn ServerHost = &mut host;
+        // The excess is handed back, not capped, either way.
+        let went = host.transaction(|host, tx| Ok::<_, ()>(empty.insert(host, tx, &r[0], 10)));
+        assert_eq!(went, Ok(11));
+        let came = host.transaction(|host, tx| Ok::<_, ()>(full.extract(host, tx, &r[0], 10)));
+        assert_eq!(came, Ok(11));
+        let port = Capability {
+            handler: Box::new(Slots::bundle(Capability {
+                handler: Box::new(Overanswers(None)) as Box<dyn ResourceHandler<ItemResource>>,
+                owner: Some("overmod"),
+            })) as Box<dyn ItemStorage>,
+            owner: Some("overmod"),
+        };
+        let went = host.transaction(|host, tx| Ok::<_, ()>(port.insert(host, tx, &r[0], 10)));
+        assert_eq!(went, Ok(11), "the bundle port overanswers the same way");
+        let moved = host.transaction(|host, tx| transfer(host, &from, &empty, &r[0], 10, tx));
+        assert_eq!(
+            moved,
+            Err(StorageError::Overanswered {
+                owner: "overmod".to_owned()
+            })
+        );
+    }
+
+    #[test]
+    fn item_storage_covers_shulker_boxes_and_not_bundles_or_plain_items() {
+        let (mut host, _) = host_with(&[
+            "minecraft:shulker_box",
+            "minecraft:red_shulker_box",
+            "minecraft:bundle",
+            "minecraft:stone",
+        ]);
+        let key =
+            |host: &FakeHost, id: &str| host.item_key(&Identifier::parse(id).unwrap()).unwrap();
+        assert!(ITEM_STORAGE.covers(&host, key(&host, "minecraft:shulker_box")));
+        assert!(ITEM_STORAGE.covers(&host, key(&host, "minecraft:red_shulker_box")));
+        assert!(!ITEM_STORAGE.covers(&host, key(&host, "minecraft:bundle")));
+        assert!(!ITEM_STORAGE.covers(&host, key(&host, "minecraft:stone")));
+        host.registries.item_slots("minecraft:shulker_box", 27);
+        let shulker = key(&host, "minecraft:shulker_box");
+        let stone = key(&host, "minecraft:stone");
+        let player = host.join(1, 1);
+        player.slots.insert(0, ItemStack::new(shulker, 1).unwrap());
+        let hand = ItemPlace::PlayerHand {
+            player: 1,
+            hand: Hand::Main,
+        };
+        {
+            let host: &mut dyn ServerHost = &mut host;
+            assert!(hand.capability(host, &ITEM_STORAGE).is_some());
+        }
+        host.players
+            .get_mut(1)
+            .unwrap()
+            .slots
+            .insert(0, ItemStack::new(stone, 1).unwrap());
+        let host: &mut dyn ServerHost = &mut host;
+        assert!(hand.capability(host, &ITEM_STORAGE).is_none());
     }
 }

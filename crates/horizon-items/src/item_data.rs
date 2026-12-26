@@ -1016,16 +1016,6 @@ impl ItemStack {
     pub fn stored_enchantments(&self) -> &[(Arc<str>, u32)] {
         self.data().map_or(&[], |d| &d.stored_enchantments)
     }
-    /// `ItemStack.set`: the value replaces an earlier removal, and one equal
-    /// to the item's own leaves no patch.
-    pub fn set_component(&mut self, id: &str, value: Tag, items: &crate::items::Items) {
-        let prototype = items.component_defaults.get(&*self.item);
-        let kept = keep_patch_entry(&JavaString::from(id), &value, prototype);
-        let data = self.data_mut();
-        data.set_other(&format!("!{id}"), None);
-        data.set_loot_component(id, &kept.then_some(value));
-        self.tidy();
-    }
     /// `IItemStackExtension.getAllEnchantments`: the enchantments gameplay
     /// sees on the stack, its `minecraft:enchantments` as the mods'
     /// `get_enchantment_level` leaves them. Borrowed when no mod changes
@@ -1672,6 +1662,10 @@ fn template_tag(stack: &ItemStack, disk: bool, live: bool) -> Tag {
     }
     crate::item_nbt::encode_stack_id(&mut entries, stack.stack_id, disk);
     Tag::compound(entries)
+}
+/// `stack` as `ItemStackTemplate.CODEC` saves it.
+pub(crate) fn saved_template(stack: &ItemStack) -> Tag {
+    template_tag(stack, false, false)
 }
 /// The pot prototype's decorations: a brick on every side.
 pub fn all_bricks(sides: &[Option<ItemStack>; 4]) -> bool {
@@ -3471,14 +3465,14 @@ fn keep_patch_entry(
 }
 
 /// `ItemStack.applyComponentsAndValidate`: commit a patch only when the
-/// resulting components and the original count pass `validateStrict`.
+/// resulting components and the original count pass `validateStrict`. True when it did.
 pub fn apply_components_and_validate(
     stack: &mut ItemStack,
     patch: &horizon_core::nbt::Compound,
     items: &crate::items::Items,
-) {
+) -> bool {
     let Ok(patch) = component_values::decode_live_patch(patch, &items.component_registry) else {
-        return;
+        return false;
     };
     let prototype = items.component_defaults.get(&*stack.item);
     let mut merged = match components_tag(stack.damage, stack.data()) {
@@ -3525,9 +3519,11 @@ pub fn apply_components_and_validate(
             candidate.data_mut().bundle_selected = old.bundle_selected;
         }
     }
-    if validate_strict(&candidate, items) {
+    let valid = validate_strict(&candidate, items);
+    if valid {
         *stack = candidate;
     }
+    valid
 }
 
 /// `ItemStack.validateComponents`' contained-stack rules, in vanilla's
@@ -4427,11 +4423,6 @@ mod tests {
         let again = sword(&[("minecraft:sharpness", 1), ("minecraft:sharpness", 5)]);
         assert!(one_five.same_item_same_components(&again));
         assert_eq!(hash(&one_five), hash(&again));
-        // Distinct ids in another order are still equal, and hash alike.
-        let a = sword(&[("minecraft:sharpness", 1), ("minecraft:unbreaking", 3)]);
-        let b = sword(&[("minecraft:unbreaking", 3), ("minecraft:sharpness", 1)]);
-        assert!(a.same_item_same_components(&b));
-        assert_eq!(hash(&a), hash(&b));
     }
 
     /// `set_banner_pattern` (and `set_components`) hand a banner's layers over

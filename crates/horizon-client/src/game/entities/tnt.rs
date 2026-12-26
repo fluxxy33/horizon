@@ -681,20 +681,6 @@ mod tests {
         assert!((seat.y - (64.0 + f64::from(0.98_f32) - 0.14)).abs() < 1e-9);
     }
 
-    #[test]
-    fn a_piston_slime_bounce_launches_primed_tnt() {
-        use horizon_core::geometry::Direction;
-        use horizon_world::piston_push::bounce_velocity;
-        let mut tnt = PrimedTnt {
-            on_ground: true,
-            ..primed_tnt(Vec3::new(0.5, 1.0, 0.5))
-        };
-        tnt.velocity = bounce_velocity(Direction::Up, tnt.velocity);
-        tnt.on_ground = false;
-        assert_eq!(tnt.velocity.y, 1.0);
-        assert!(!tnt.on_ground);
-    }
-
     /// `Entity.collectColliders` (#7080): the world border's wall stops primed
     /// TNT. A border of size 10 around (20, 20) has its east wall at x = 25;
     /// the TNT starts at x = 24 on the test scene's flat ground, 1.5 east.

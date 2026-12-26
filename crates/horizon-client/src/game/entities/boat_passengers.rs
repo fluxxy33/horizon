@@ -362,6 +362,25 @@ impl Game<'_> {
         }
         root
     }
+    /// What vehicle `id` rides, nearest first, down to `getRootVehicle`: none of them may
+    /// board it (`Entity.startRiding` refuses a ring), and it pushes none of them
+    /// (`Entity.isPassengerOfSameVehicle`).
+    pub(super) fn vehicle_carriers(&self, id: u32) -> Vec<u32> {
+        let mut carriers = Vec::new();
+        // Only a slot links a boat or a cart to what it rides.
+        if self.persist.passenger_slots.is_empty() {
+            return carriers;
+        }
+        let mut at = id;
+        while let Some(vehicle) = self.passenger_object_vehicle(at)
+            && vehicle != id
+            && !carriers.contains(&vehicle)
+        {
+            carriers.push(vehicle);
+            at = vehicle;
+        }
+        carriers
+    }
     /// The players outside boat `id` that push and block it (living, not
     /// spectators), with the window player's team.
     fn players_outside(&self, id: u32) -> Vec<(Aabb, bool)> {
@@ -450,6 +469,8 @@ impl Game<'_> {
             }
         });
         let outside = self.players_outside(id);
+        // AbstractBoat.tick leaves out what carries it (`entity.hasPassenger(this)`).
+        let carriers = self.vehicle_carriers(id);
         let touching = !near.is_empty()
             || outside
                 .iter()
@@ -466,7 +487,10 @@ impl Game<'_> {
             .into_iter()
             .filter_map(|j| {
                 let m = &self.mobs[j];
-                if !pushable(m) || m.extra.mount.is_some() && self.mob_root_vehicle(j) == Some(id) {
+                if !pushable(m)
+                    || m.extra.mount.is_some() && self.mob_root_vehicle(j) == Some(id)
+                    || carriers.contains(&m.id)
+                {
                     return None;
                 }
                 let mb = m.bounds();
@@ -480,12 +504,17 @@ impl Game<'_> {
             })
             .collect();
         met.extend(self.boats.iter().enumerate().filter_map(|(k, ob)| {
-            (k != i && ob.bounds().intersects(area) && boat_pushes(bb, ob.bounds(), true))
-                .then_some((ob.join, Met::Boat(ob.id)))
+            (k != i
+                && ob.bounds().intersects(area)
+                && boat_pushes(bb, ob.bounds(), true)
+                && !carriers.contains(&ob.id))
+            .then_some((ob.join, Met::Boat(ob.id)))
         }));
         met.extend(self.carts.iter().filter_map(|c| {
-            (c.bounds().intersects(area) && boat_pushes(bb, c.bounds(), false))
-                .then_some((c.join, Met::Cart(c.id)))
+            (c.bounds().intersects(area)
+                && boat_pushes(bb, c.bounds(), false)
+                && !carriers.contains(&c.id))
+            .then_some((c.join, Met::Cart(c.id)))
         }));
         met.sort_by_key(|&(join, _)| join);
         let player_team = teams.of(Who::Player);
@@ -847,6 +876,9 @@ impl Game<'_> {
         if broken {
             self.dismount_removed_passengers(id, Some(y));
             return;
+        }
+        for stand in self.stands_riding(id).into_iter().rev() {
+            self.dismount_stand(stand, None, None);
         }
         for (_, rider, player) in self.seated_passengers(id).into_iter().rev() {
             if player {

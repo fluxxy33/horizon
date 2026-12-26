@@ -104,6 +104,12 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// Results for the selected mod files of one initial load. A valid file can
+/// also be absent (a false condition or a filter). Invalid files never enter
+/// this map, so a lower layer exposed by skipping one is read normally.
+#[derive(Default)]
+pub struct CheckedRecipes(HashMap<String, (Vec<u8>, Option<Value>)>);
+
 /// The recipe files of `overlay` whose id `picked` names that can't be loaded,
 /// with the reason of each: unreadable, a load condition that fails, or
 /// refused by `check`. Nothing of them reaches the load's own diagnostics.
@@ -112,6 +118,17 @@ pub fn invalid_files(
     overlay: &PackOverlay,
     picked: impl Fn(&str) -> bool,
     check: impl Fn(&str, &Value) -> std::result::Result<(), String>,
+) -> Result<Vec<(String, String)>> {
+    check_files(root, overlay, picked, check, None)
+}
+
+/// As [`invalid_files`], retaining checked recipes for discovery in this load.
+pub fn check_files(
+    root: &Path,
+    overlay: &PackOverlay,
+    picked: impl Fn(&str) -> bool,
+    check: impl Fn(&str, &Value) -> std::result::Result<(), String>,
+    mut checked: Option<&mut CheckedRecipes>,
 ) -> Result<Vec<(String, String)>> {
     let files: Vec<_> = overlay
         .kind("recipe")
@@ -126,13 +143,26 @@ pub fn invalid_files(
     for (id, versions) in files {
         let mut result = reader
             .read(&conditions, id, PackOverlay::top(versions))
-            .and_then(|file| file.map_or(Ok(()), |file| check(id, &file)));
+            .and_then(|file| {
+                if let Some(value) = &file {
+                    check(id, value)?;
+                }
+                Ok(file)
+            });
         if let Err(error) = conditions.check_resource_errors("recipe") {
             result = Err(error);
             conditions = conditions.with_own_diagnostics();
         }
-        if let Err(reason) = result {
-            invalid.push((id.to_owned(), reason));
+        match result {
+            Err(reason) => invalid.push((id.to_owned(), reason)),
+            Ok(file) => {
+                if let Some(checked) = checked.as_deref_mut() {
+                    let name = id.strip_prefix("minecraft:").unwrap_or(id);
+                    checked
+                        .0
+                        .insert(name.to_owned(), (PackOverlay::top(versions).to_vec(), file));
+                }
+            }
         }
     }
     Ok(invalid)
@@ -175,6 +205,16 @@ pub fn collect_sources(
     root: &Path,
     overlay: &PackOverlay,
     errors: &mut Vec<String>,
+) -> Result<Vec<(String, Value)>> {
+    collect_checked(root, overlay, errors, CheckedRecipes::default())
+}
+
+/// Collect this load's sources after removing the invalid top layers.
+pub fn collect_checked(
+    root: &Path,
+    overlay: &PackOverlay,
+    errors: &mut Vec<String>,
+    mut checked: CheckedRecipes,
 ) -> Result<Vec<(String, Value)>> {
     // Vanilla's recipes by bare name, then content mods' as `<ns>:<name>`.
     let mut sources = Vec::new();
@@ -221,7 +261,10 @@ pub fn collect_sources(
     let mut parsed = Vec::with_capacity(sources.len());
     for (name, bytes) in sources {
         let read = match bytes {
-            Ok(bytes) => reader.read(&reader.conditions, &name, &bytes),
+            Ok(bytes) => match checked.0.remove(&name) {
+                Some((original, file)) if original == bytes => Ok(file),
+                _ => reader.read(&reader.conditions, &name, &bytes),
+            },
             Err(e) => Err(format!("recipe {}: {e}", source_path(&name))),
         };
         match read {

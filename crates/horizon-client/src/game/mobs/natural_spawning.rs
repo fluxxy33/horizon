@@ -6,7 +6,8 @@ use horizon_client::vanillagen::VanillaTerrain;
 use horizon_client::{
     biome::{BiomeInfo, BiomeSpawns, SpawnEntry},
     blocks::BlockFacts,
-    chunk::Chunk,
+    chunk::{BlockPrefetch, Chunk},
+    chunk_map::ChunkMap,
     collisions::{SceneCollisions, no_collision_empty},
     mobs::{
         Mob, MobWorld, Species,
@@ -496,12 +497,32 @@ fn skip_spectators(players: &mut Vec<LevelPlayer>, spectators_generate_chunks: b
         players.retain(|p| !p.spectator);
     }
 }
+/// How many chunks ahead of the spawning pass each part of a chunk starts loading. The chunks come
+/// shuffled, so without this nearly every attempt's first block read waits for memory at each step.
+const PREFETCH_AHEAD: [(usize, BlockPrefetch); 4] = [
+    (12, BlockPrefetch::Record),
+    (8, BlockPrefetch::Lists),
+    (5, BlockPrefetch::Sections),
+    (2, BlockPrefetch::Palettes),
+];
+/// Starts loading the chunks of `rest`, the pass's chunks from the current one on, that its next
+/// steps read. It changes no value and draws nothing.
+#[inline]
+fn prefetch_spawning_chunks(chunks: &ChunkMap, rest: &[(i32, i32)]) {
+    for (ahead, stage) in PREFETCH_AHEAD {
+        if let Some(&(x, z)) = rest.get(ahead)
+            && let Some(chunk) = chunks.get_chunk(x, z)
+        {
+            chunk.prefetch_blocks(stage);
+        }
+    }
+}
 /// Advance `ServerChunkCache.tickSpawningChunk` over `candidates[cursor..]`,
 /// interleaving each random-ticking chunk's 1-in-100,000 thunder roll with that
 /// chunk's spawn attempts on the same `random` stream. Returns `Some((cx, cz))`
 /// when a chunk's thunder roll hits so the caller can drop its immutable borrow,
 /// strike `(cx, cz)`, and resume with `rolled_current = true` at the same
-/// `cursor`.
+/// `cursor`. `upcoming` sees the chunks left, from the current one on, before each.
 fn advance_spawning_chunks<R: RandomSource>(
     candidates: &[(i32, i32)],
     cursor: &mut usize,
@@ -509,8 +530,10 @@ fn advance_spawning_chunks<R: RandomSource>(
     random: &mut R,
     mut random_ticking: impl FnMut(i32, i32) -> bool,
     mut spawn_chunk: impl FnMut((i32, i32), &mut R),
+    upcoming: impl Fn(&[(i32, i32)]),
 ) -> Option<(i32, i32)> {
     while *cursor < candidates.len() {
+        upcoming(&candidates[*cursor..]);
         let chunk = candidates[*cursor];
         if !*rolled_current
             && random_ticking(chunk.0, chunk.1)
@@ -2221,6 +2244,11 @@ impl<'a> Game<'a> {
                                 );
                             }
                         },
+                        |rest| {
+                            if !categories.is_empty() {
+                                prefetch_spawning_chunks(&level.w.world.chunks, rest);
+                            }
+                        },
                     );
                 }
                 let created = std::mem::take(&mut *level.spawned.borrow_mut());
@@ -2944,6 +2972,7 @@ mod tests {
                     events.push(("spawn", chunk));
                     spawn_draws.push(rng.next_int_bound(16).unwrap());
                 },
+                |_| {},
             );
             let Some(chunk) = hit else {
                 break;

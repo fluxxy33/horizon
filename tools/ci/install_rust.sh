@@ -63,6 +63,14 @@ finish_apt
 if [ "${HOSTED:-false}" = true ] && [ -z "${HORIZON_NO_SCCACHE:-}" ] \
    && [ -n "${GITHUB_ENV:-}" ] && [ "${GITHUB_WORKFLOW:-}" != testbox ] \
    && [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ]; then
+  shared=false
+  if { [ -n "${SCCACHE_GHA_CACHE_URL:-}" ] || [ -n "${ACTIONS_RESULTS_URL:-}" ] || [ -n "${ACTIONS_CACHE_URL:-}" ]; } \
+     && { [ -n "${SCCACHE_GHA_RUNTIME_TOKEN:-}" ] || [ -n "${ACTIONS_RUNTIME_TOKEN:-}" ]; }; then
+    shared=true
+  elif [ "${SCCACHE_SHARED_ONLY:-}" = 1 ]; then
+    echo "sccache: no shared backend, using Cargo's build folder alone." >&2
+    exit 0
+  fi
   sccache_version=0.21.0
   sccache_bin="${CARGO_HOME:-$HOME/.cargo}/bin/sccache"
   if ! { [ -x "$sccache_bin" ] && "$sccache_bin" --version 2>/dev/null | grep -q "$sccache_version"; }; then
@@ -83,8 +91,7 @@ if [ "${HOSTED:-false}" = true ] && [ -z "${HORIZON_NO_SCCACHE:-}" ] \
     {
       echo "RUSTC_WRAPPER=$(pwd)/tools/ci/compiler-cache.sh"
       echo "SCCACHE_CLIENT_SIDE=1"
-      if { [ -n "${SCCACHE_GHA_CACHE_URL:-}" ] || [ -n "${ACTIONS_RESULTS_URL:-}" ] || [ -n "${ACTIONS_CACHE_URL:-}" ]; } \
-         && { [ -n "${SCCACHE_GHA_RUNTIME_TOKEN:-}" ] || [ -n "${ACTIONS_RUNTIME_TOKEN:-}" ]; }; then
+      if [ "$shared" = true ]; then
         echo "CARGO_INCREMENTAL=0"
         echo "SCCACHE_GHA_ENABLED=on"
         echo "SCCACHE_GHA_VERSION=horizon-sccache-v1"

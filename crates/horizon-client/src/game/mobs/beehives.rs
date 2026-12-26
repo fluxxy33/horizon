@@ -379,6 +379,7 @@ impl Game<'_> {
                 "minecraft:harvest/beehive",
                 "minecraft:harvest/beehive",
                 Some(held),
+                pos.map(|c| f64::from(c) + 0.5),
             ) {
                 self.pop_resource(pos, stack);
             }

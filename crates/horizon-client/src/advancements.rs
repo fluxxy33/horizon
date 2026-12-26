@@ -772,6 +772,10 @@ pub trait World {
     fn dimension(&self) -> &str;
     /// Effective rain/thunder booleans, including the level's dimension rules.
     fn weather(&self) -> (bool, bool);
+    /// `ClockManager.getTotalTicks` of a clock; `None` in a context without clocks.
+    fn clock_time(&self, _clock: &str) -> Option<i64> {
+        None
+    }
     fn biome(&self, pos: [i32; 3]) -> String;
     /// Evaluate `f` with the biome id at `pos` without forcing a `String` allocation.
     fn check_biome(&self, pos: [i32; 3], f: &mut dyn FnMut(&str) -> bool) -> bool {
@@ -788,13 +792,23 @@ pub trait World {
     fn block_property_values(&self, _block: &str, _property: &str) -> Option<Vec<String>> {
         None
     }
+    /// The fluid at `pos`, `minecraft:empty` where it is dry. `None` where the
+    /// level is not loaded.
     fn fluid(&self, pos: [i32; 3]) -> Option<String>;
+    /// `FluidState`'s properties at `pos`.
+    fn fluid_properties(&self, _pos: [i32; 3]) -> BTreeMap<String, String> {
+        BTreeMap::new()
+    }
     fn can_see_sky(&self, pos: [i32; 3]) -> bool;
     fn light(&self, pos: [i32; 3]) -> i32;
     fn smokey(&self, pos: [i32; 3]) -> bool;
     fn in_tag(&self, registry: &str, tag: &str, id: &str) -> bool;
     /// The block entity's `saveWithFullMetadata` at `pos`, `None` without one.
     fn block_entity_nbt(&self, _pos: [i32; 3]) -> Option<horizon_core::nbt::Tag> {
+        None
+    }
+    /// `Registries.CONTEXT_INT_PROVIDER`; `None` in a context without one.
+    fn int_providers(&self) -> Option<&std::collections::HashMap<String, Value>> {
         None
     }
     /// Read-only contents of a loaded named predicate, when this context
@@ -1224,6 +1238,11 @@ pub fn item(v: &Value, it: &ItemView, w: &dyn World) -> bool {
             return false;
         }
     }
+    if let Some(p) = keyed(preds, "minecraft:jukebox_playable")
+        && !jukebox_playable(p, it, w)
+    {
+        return false;
+    }
     // `CustomDataPredicate.matches`: typed subset matching of a projected
     // stack snapshot. Unprojected consumers keep their unsupported behavior.
     // `TagParser.LENIENT_CODEC` reads the pattern as SNBT text or a structured tag.
@@ -1243,6 +1262,26 @@ pub fn item(v: &Value, it: &ItemView, w: &dyn World) -> bool {
         }
     }
     true
+}
+/// `JukeboxPlayablePredicate.matches`: the stack has the component (its own, or
+/// the item's default unless removed), and its song is one of `song`'s when that
+/// is given. An inline song has no registry key, so no `song` set holds it.
+fn jukebox_playable(v: &Value, it: &ItemView, w: &dyn World) -> bool {
+    use horizon_core::nbt::Tag;
+    let id = "minecraft:jukebox_playable";
+    let patch = it.components.as_ref();
+    let component = match patch.and_then(|c| c.get(id)) {
+        Some(own) => Some(own),
+        None if patch.is_some_and(|c| c.get(&format!("!{id}")).is_some()) => None,
+        None => it.prototype.as_ref().and_then(|c| c.get(id)),
+    };
+    let Some(component) = component else {
+        return false;
+    };
+    let songs = &v["song"];
+    songs.is_null()
+        || matches!(component, Tag::String(song)
+            if id_matches(songs, "jukebox_song", &full(&song.to_string_lossy()), w))
 }
 /// `LockCode.canUnlock`: a spectator opens any container; otherwise the
 /// player's main hand must match the lock's `ItemPredicate`. An empty hand
@@ -1266,22 +1305,9 @@ pub fn block(v: &Value, pos: [i32; 3], w: &dyn World) -> bool {
     if !id_matches(&v["blocks"], "block", &name, w) {
         return false;
     }
-    if let Some(state) = v["state"].as_object() {
-        for (k, want) in state {
-            let have = props.get(k).cloned().unwrap_or_default();
-            let ok = match want {
-                Value::String(s) => have == *s,
-                Value::Bool(b) => have == b.to_string(),
-                Value::Number(n) => have == n.to_string(),
-                Value::Object(bounds) => w
-                    .block_property_values(&name, k)
-                    .is_some_and(|domain| state_ranges::matches(bounds, &have, &domain)),
-                _ => false,
-            };
-            if !ok {
-                return false;
-            }
-        }
+    let domain = |property: &str| w.block_property_values(&name, property);
+    if !state_properties(&v["state"], &props, &domain) {
+        return false;
     }
     // `matchesBlockEntity`: the block entity's data holds the pattern
     // (`NbtPredicate.matches`, `NbtUtils.compareNbt`); no block entity fails.
@@ -1294,6 +1320,41 @@ pub fn block(v: &Value, pos: [i32; 3], w: &dyn World) -> bool {
         }
     }
     true
+}
+/// `StatePropertiesPredicate.matches`: the state has each listed property, with
+/// the value, or one in the bounds, compared over the property's own values
+/// (`domain`). `ExactMatcher` reads a number as `Integer.parseInt`: `05` is 5.
+fn state_properties(
+    state: &Value,
+    props: &BTreeMap<String, String>,
+    domain: &dyn Fn(&str) -> Option<Vec<String>>,
+) -> bool {
+    state.as_object().into_iter().flatten().all(|(k, want)| {
+        let Some(have) = props.get(k) else {
+            return false;
+        };
+        let number = horizon_core::text::parse_java_integer;
+        match want {
+            Value::String(s) => {
+                have == s || number(have).is_some_and(|have| number(s) == Some(have))
+            }
+            Value::Bool(b) => *have == b.to_string(),
+            Value::Number(n) => *have == n.to_string(),
+            Value::Object(bounds) => {
+                domain(k).is_some_and(|domain| state_ranges::matches(bounds, have, &domain))
+            }
+            _ => false,
+        }
+    })
+}
+/// The values of a fluid state's property: water's and lava's `level` runs from
+/// 1 to 8, and `source` and a modded fluid's `falling` are booleans.
+fn fluid_property_values(property: &str) -> Option<Vec<String>> {
+    match property {
+        "level" => Some((1..=8).map(|level: u8| level.to_string()).collect()),
+        "source" | "falling" => Some(vec!["true".into(), "false".into()]),
+        _ => None,
+    }
 }
 /// `LocationPredicate`.
 pub fn location(v: &Value, p: [f64; 3], w: &dyn World) -> bool {
@@ -1344,11 +1405,19 @@ pub fn location(v: &Value, p: [f64; 3], w: &dyn World) -> bool {
     if !v["block"].is_null() && !block(&v["block"], pos, w) {
         return false;
     }
-    if !v["fluid"].is_null() {
+    // `FluidPredicate.matches`.
+    let fluid = &v["fluid"];
+    if !fluid.is_null() {
         let Some(f) = w.fluid(pos) else {
             return false;
         };
-        if !id_matches(&v["fluid"]["fluids"], "fluid", &f, w) {
+        if !id_matches(&fluid["fluids"], "fluid", &f, w)
+            || !state_properties(
+                &fluid["state"],
+                &w.fluid_properties(pos),
+                &fluid_property_values,
+            )
+        {
             return false;
         }
     }
@@ -1982,9 +2051,14 @@ pub fn item_entity(
         && item(&v["item"], stack, w)
 }
 
-/// `RecipeCraftedTrigger.TriggerInstance.matches`: each ingredient predicate
-/// takes a different one of the stacks used, in order.
-pub fn recipe_ingredients(v: &Value, used: &[ItemView], w: &dyn World) -> bool {
+/// `RecipeCraftedTrigger.TriggerInstance.matches`: the recipe is one of
+/// `recipes`, and the stacks used meet `ingredients`.
+pub fn recipe_crafted(conditions: &Value, recipe: &str, used: &[ItemView], w: &dyn World) -> bool {
+    id_matches(&conditions["recipes"], "recipe", recipe, w)
+        && recipe_ingredients(&conditions["ingredients"], used, w)
+}
+/// Each ingredient predicate takes a different one of the stacks used, in order.
+fn recipe_ingredients(v: &Value, used: &[ItemView], w: &dyn World) -> bool {
     let Some(preds) = v.as_array() else {
         return true;
     };
@@ -2220,6 +2294,7 @@ pub fn literal_random_chance(v: &Value, draw: &mut dyn FnMut() -> f32) -> Option
 }
 
 fn condition_leaf(v: &Value, ctx: &Entities, w: &dyn World) -> bool {
+    use horizon_world::loot::level_checks;
     match v {
         Value::Object(o) if o.contains_key("condition") || o.contains_key("type") => {
             let ty = o
@@ -2285,11 +2360,19 @@ fn condition_leaf(v: &Value, ctx: &Entities, w: &dyn World) -> bool {
                 }),
                 "minecraft:match_tool" => ctx.tool.is_some_and(|t| item(&v["predicate"], t, w)),
                 "minecraft:weather_check" => {
-                    // WeatherCheck.test: absent fields impose no constraint.
                     let (rain, thunder) = w.weather();
-                    v["raining"].as_bool().is_none_or(|r| r == rain)
-                        && v["thundering"].as_bool().is_none_or(|t| t == thunder)
+                    level_checks::weather_check(v, rain, thunder)
                 }
+                // Constant bounds, given inline or by name.
+                "minecraft:time_check" => level_checks::checked_clock(v)
+                    .and_then(|clock| w.clock_time(&clock))
+                    .is_some_and(|total| {
+                        let none = Default::default();
+                        let named = w.int_providers().unwrap_or(&none);
+                        level_checks::time_check(v, total, &mut |bound| {
+                            level_checks::constant_int(bound, named)
+                        })
+                    }),
                 _ => false,
             }
         }

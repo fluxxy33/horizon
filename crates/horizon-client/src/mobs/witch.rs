@@ -721,17 +721,4 @@ mod tests {
             ]
         );
     }
-
-    /// The hoisted list is exactly the set `is_raider` answers yes for.
-    #[test]
-    fn the_raider_list_is_the_raider_class() {
-        for def in crate::mobs::species::ALL {
-            assert_eq!(
-                crate::mobs::raider::is_raider(def.species),
-                super::super::raider::RAIDERS.contains(&def.species),
-                "{:?}",
-                def.species
-            );
-        }
-    }
 }

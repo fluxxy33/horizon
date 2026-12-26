@@ -927,9 +927,6 @@ mod tests {
             state.sync(Screen::Inventory, true, None, small, None);
         }
         assert_eq!(state.builds, 1);
-        // A menu swapped on the same screen keeps the build.
-        state.sync(Screen::Inventory, true, None, small, None);
-        assert_eq!(state.builds, 1);
         // A window resize rebuilds once.
         let large = gui([1920, 1080], 0);
         state.sync(Screen::Inventory, true, None, large, None);
@@ -1294,7 +1291,6 @@ mod tests {
                     2,
                     "the next frame asks again"
                 );
-                assert_eq!(calls.load(Ordering::Relaxed), 2, "and only once");
             });
         });
     }

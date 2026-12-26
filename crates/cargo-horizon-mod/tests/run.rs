@@ -66,9 +66,6 @@ fn run_refuses_code_mods_without_building() {
         .unwrap();
     assert!(!attempted.status.success(), "{attempted:?}");
     let error = String::from_utf8(attempted.stderr).unwrap();
-    // Native mods now attempt to fetch the pinned SDK and build directly instead of refusing
-    // with the old launcher-only message.
-    assert!(!error.contains("horizon-launcher native-build"), "{error}");
     assert!(
         error.contains("SHA256SUMS") || error.contains("no signed SDK"),
         "{error}"

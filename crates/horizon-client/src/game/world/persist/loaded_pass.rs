@@ -191,7 +191,7 @@ impl Game<'_> {
         // Live portal transfers carry their own ownership and passenger state.
         // What rides the copy may not be one: it is looked at on its own, and gets
         // off, as a rider of a vehicle that is not in the level is never saved. A
-        // mod's record is admitted or refused whole.
+        // mod's record is admitted whole, so whoever is live is taken out first.
         let whole = super::super::general::quarantined_kind(&kind)
             || super::super::general::general_type_catalog()
                 .slot(&kind)
@@ -207,6 +207,17 @@ impl Game<'_> {
                 for rider in riders {
                     self.spawn_loaded_entity_inner(key, rider, None, reason, disk_provenance);
                 }
+            }
+            return;
+        }
+        if from_disk
+            && !moved
+            && transferred.is_none()
+            && let Some(rest) = self.rest_of_general_tree(&tag)
+        {
+            log::warn!("loading the saved {kind} in chunk {key:?} without those of it that are live");
+            for tree in rest {
+                self.spawn_loaded_entity_inner(key, tree, None, reason, disk_provenance);
             }
             return;
         }

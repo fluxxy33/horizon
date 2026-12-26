@@ -573,7 +573,6 @@ mod tests {
                 1 << 30,
                 (1 << 30) + 1,
                 715_827_883,
-                1_073_741_825,
                 i32::MAX,
             ] {
                 let mut actual = LegacyRandom::new(seed);

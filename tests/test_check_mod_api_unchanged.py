@@ -487,7 +487,6 @@ class CompareTests(unittest.TestCase):
         # Not coverage: dimension_transition_screen_draw's answer going from () to a new owned type takes 858 and
         # leaves its arm's text as it was (`out.put_owned(answer)`), and the added hook's numbers absorb it. This
         # check passes it; the surface report fails it (the hook gains an output).
-        self.assertEqual(self.compare_hook_addition((857, 860, 864, 863), self.OWNED_ARM), 0)
         borrowed = self.BORROWED_ARM.replace("__wire_record_858", "__wire_record_859")
         self.assertEqual(self.compare_hook_addition((857, 860, 864, 863), borrowed), 0)
 

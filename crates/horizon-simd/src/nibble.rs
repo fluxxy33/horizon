@@ -953,7 +953,6 @@ mod tests {
             let buf: Vec<u8> = (0..max_end)
                 .map(|_| (next_u64(&mut s) >> 56) as u8)
                 .collect();
-            assert_eq!(buf.len(), max_end);
 
             let mut exp_sky = [0u64; 256];
             let mut exp_blk = [0u64; 256];

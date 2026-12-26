@@ -369,3 +369,22 @@ fn a_save_takes_the_decoration_a_wait_took_in() {
     let saved = generator.saved.lock().unwrap();
     assert!(saved[&center].writes.contains(&center));
 }
+
+/// A completed save may already be in the streamer's inbox when the world closes.
+#[test]
+fn dropping_after_wait_does_not_wait_again_for_a_completed_save() {
+    horizon_threads::jobs::configure(3);
+    let generator = Arc::new(NotingGenerator::default());
+    let mut streaming = streamer(&generator, 1);
+    streaming.submit_protos(vec![ProtoSave {
+        pos: (0, 0),
+        proto: generator.proto(&mut (), 0, 0),
+    }]);
+    streaming.wait(Duration::from_secs(10));
+    assert!(streaming.has_done());
+    assert!(generator.saved.lock().unwrap().contains_key(&(0, 0)));
+
+    let started = Instant::now();
+    drop(streaming);
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
