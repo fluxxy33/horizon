@@ -30,7 +30,7 @@ pub(super) struct Sharing {
     /// Wrong codes tried so far.
     wrong: u32,
     notice: Option<String>,
-    copied: Option<Instant>,
+    copied: Option<(Action, Instant)>,
     /// The next code goes to the clipboard: it was asked for on the screen.
     copy_next: bool,
     /// Sessions carried directly and through the relay so far.
@@ -57,6 +57,14 @@ fn stun_servers() -> Vec<String> {
 
 fn env_flag(name: &str, default: bool) -> bool {
     std::env::var(name).map_or(default, |v| v != "0")
+}
+
+/// The `_id` of the address in the handshake packet the official game opens a connection with.
+fn java_id(packet: &[u8]) -> Option<String> {
+    use horizon_protocol::packets::handshake;
+    let (&id, payload) = packet.split_first()?;
+    let intention = handshake::decode_intention(i32::from(id), payload, 1024).ok()?;
+    handshake::connection_id(&intention.host)
 }
 
 /// What the screen says under who can join: what to do when friends on the
@@ -204,6 +212,7 @@ impl Game<'_> {
                 // Both ends on one machine (tests).
                 loopback: env_flag("HORIZON_FRIENDS_LOOPBACK", false),
             },
+            java_id,
         }) {
             Ok(h) => h,
             Err(e) => {
@@ -296,7 +305,7 @@ impl Game<'_> {
             self.system_message(Text::literal(text));
         }
         if copy {
-            self.friends_copy();
+            self.friends_copy(Action::Copy);
             self.system_message(Text::literal(lang::get_or(
                 "horizon.friends.code_copied",
                 "Your invite code is copied: paste it to your friends.",
@@ -309,14 +318,19 @@ impl Game<'_> {
         }
     }
 
-    pub(super) fn friends_copy(&mut self) {
-        let Some(code) = self.friends.as_ref().and_then(|s| s.code.clone()) else {
+    /// Copy the code, or the address for the official game ([`Action::CopyJava`]).
+    fn friends_copy(&mut self, what: Action) {
+        let text = self.friends.as_ref().and_then(|s| match what {
+            Action::CopyJava => s.host.java_address(),
+            _ => s.code.clone(),
+        });
+        let Some(text) = text else {
             return;
         };
         use horizon_client::clipboard::Clipboard;
-        self.clipboard.set(&code);
+        self.clipboard.set(&text);
         if let Some(s) = self.friends.as_mut() {
-            s.copied = Some(Instant::now());
+            s.copied = Some((what, Instant::now()));
         }
     }
 
@@ -365,7 +379,7 @@ impl Game<'_> {
                     ));
                 }
             }
-            Action::Copy => self.friends_copy(),
+            Action::Copy | Action::CopyJava => self.friends_copy(action),
             Action::Renew => {
                 if let Some(sharing) = self.friends.as_mut() {
                     sharing.copy_next = true;
@@ -422,7 +436,9 @@ impl Game<'_> {
             notice: s.notice.clone(),
             copied: s
                 .copied
-                .is_some_and(|t| t.elapsed() < Duration::from_secs(2)),
+                .filter(|(_, at)| at.elapsed() < Duration::from_secs(2))
+                .map(|(what, _)| what),
+            java: s.host.java_address().is_some(),
             setup: self.friends_setup,
         }
     }
@@ -473,6 +489,7 @@ impl Game<'_> {
                 Ok(Some(json!({
                     "sharing": view.sharing,
                     "code": view.code,
+                    "java": self.friends.as_ref().and_then(|s| s.host.java_address()),
                     "short": state.as_ref().and_then(|s| s.short.as_ref().map(ToString::to_string)),
                     "summary": state.as_ref().map_or("", |s| s.summary.as_str()),
                     "reachable": view.reachable == Reachable::Anywhere,
@@ -487,5 +504,24 @@ impl Game<'_> {
             }
             _ => Err("friends host|stop|status".into()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// What 26.4.1 sends after typing `K7@10.0.0.2:25580` (`ServerConnectionDetails`).
+    #[test]
+    fn the_key_is_read_from_the_official_games_handshake() {
+        let host = b"10.0.0.2?_id=K7&_o=10.0.0.2%3A25580";
+        let packet = |host: &[u8]| {
+            let mut packet = vec![0, 0x89, 0x06, host.len() as u8];
+            packet.extend(host);
+            packet.extend([0x63, 0xec, 2]);
+            packet
+        };
+        assert_eq!(super::java_id(&packet(host)).as_deref(), Some("K7"));
+        assert_eq!(super::java_id(&packet(b"10.0.0.2")), None);
+        assert_eq!(super::java_id(&[]), None);
+        assert_eq!(super::java_id(&[0xfe, 1, 0xfa]), None);
     }
 }

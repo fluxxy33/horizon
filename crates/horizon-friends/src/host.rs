@@ -10,14 +10,14 @@ use crate::{
     Code, PathMode,
     crypto::{self, Role},
     direct,
-    invite::{Invite, RelayRef},
+    invite::{Invite, RelayRef, java_key},
     reach::{self, Reach, Verdict},
     resolve_relay, session,
     wire::{self, FromRelay, ToRelay},
 };
 use std::{
     collections::HashMap,
-    io::{self, BufReader},
+    io::{self, BufReader, Read, Write},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream},
     sync::{
         Arc, Mutex,
@@ -64,6 +64,9 @@ const MAX_HANDSHAKES_PER_IP: usize = 3;
 /// The most an inbound stream's opening (hello, key exchange, confirmation)
 /// may take, however slowly its bytes come.
 const HANDSHAKE: Duration = Duration::from_secs(10);
+/// The longest first packet read from a Minecraft: Java Edition player: a handshake is an
+/// address of at most 1024 characters and a few numbers.
+const MAX_JAVA_HANDSHAKE: usize = 2048;
 
 #[derive(Clone)]
 pub struct HostConfig {
@@ -77,6 +80,8 @@ pub struct HostConfig {
     /// The direct port to ask for (0: any).
     pub port: u16,
     pub reach: reach::Options,
+    /// The connection id (`_id`) in the address of a Minecraft handshake packet.
+    pub java_id: fn(&[u8]) -> Option<String>,
 }
 
 /// What the host's game shows.
@@ -221,6 +226,8 @@ struct Shared {
     reach: Mutex<Option<Reach>>,
     /// The relay connection was closed for a new code ([`Host::renew`]), not lost.
     renewed: AtomicBool,
+    /// [`Host::java_address`]: the key and where.
+    java: Mutex<Option<(String, SocketAddr)>>,
 }
 impl Shared {
     fn emit(&self, e: HostEvent) {
@@ -284,6 +291,7 @@ impl Host {
             guesses: Mutex::new(Guesses::default()),
             reach: Mutex::new(None),
             renewed: AtomicBool::new(false),
+            java: Mutex::new(None),
         });
         let mut threads = Vec::new();
         let s = shared.clone();
@@ -314,6 +322,14 @@ impl Host {
     pub fn sessions(&self) -> usize {
         self.shared.sessions.load(Ordering::Relaxed)
     }
+    /// The server address friends with the official Minecraft: Java Edition type:
+    /// `<key>@<address>`. The game sends the key with its handshake, and only a player with it is
+    /// let through to the integrated server. None while the host is finding its addresses, or
+    /// when friends join through the relay only.
+    pub fn java_address(&self) -> Option<String> {
+        let java = self.shared.java.lock().unwrap();
+        java.as_ref().map(|(key, at)| format!("{key}@{at}"))
+    }
     /// A new code with a new secret, for one that went further than it should: the old one
     /// opens nothing any more (nor does the relay's short code), guests already in play on.
     /// Nothing before the first code.
@@ -324,6 +340,9 @@ impl Host {
                 return Ok(());
             };
             *old = Invite::new(old.port, old.endpoints.clone(), None)?;
+            if let Some((key, _)) = self.shared.java.lock().unwrap().as_mut() {
+                *key = java_key()?;
+            }
         }
         // Before the relay's next short code, which publishes the code again.
         self.shared.publish(None);
@@ -392,6 +411,11 @@ fn share(shared: Arc<Shared>, port: u16) {
         };
         s.verdict = Some(reach.verdict());
         s.lan_ip = reach.lan_ip();
+    }
+    if config.path != PathMode::RelayOnly
+        && let (Some(at), Ok(key)) = (reach.single_endpoint(), java_key())
+    {
+        *shared.java.lock().unwrap() = Some((key, at));
     }
     *shared.invite.lock().unwrap() = Some(invite);
     *shared.reach.lock().unwrap() = Some(reach);
@@ -481,6 +505,9 @@ fn route_inbound(listeners: Vec<TcpListener>, shared: Arc<Shared>) {
                         Ok(direct::Hello::Code(session)) => {
                             serve_code(&shared, s, session, deadline, slot)
                         }
+                        Ok(direct::Hello::Other(first)) => {
+                            serve_java(&shared, s, first, deadline, slot)
+                        }
                         Err(_) => {}
                     }
                 });
@@ -569,16 +596,76 @@ fn serve_code(
     }
 }
 
-/// Connect a settled session to the integrated server and carry it.
-fn carry(shared: &Arc<Shared>, session: u64, (r, w): session::Secure, direct: bool) {
-    if shared.sessions.fetch_add(1, Ordering::Relaxed) >= MAX_SESSIONS {
-        shared.sessions.fetch_sub(1, Ordering::Relaxed);
-        let _ = r.get_ref().shutdown(Shutdown::Both);
+/// A Minecraft: Java Edition player at the direct port. The handshake that opens every connection
+/// (the server list's too) carries the address they typed, and in it the key
+/// ([`Host::java_address`]): with it they go on to the integrated server, which checks their
+/// account and encrypts as for anyone on the LAN. Without it the connection closes unanswered.
+fn serve_java(
+    shared: &Arc<Shared>,
+    mut s: TcpStream,
+    first: [u8; 12],
+    deadline: crate::Deadline,
+    slot: Handshake,
+) {
+    let handshake = read_java_handshake(&mut s, first);
+    drop(deadline);
+    drop(slot);
+    let Ok((handshake, packet)) = handshake else {
+        return;
+    };
+    let id = (shared.config.java_id)(&handshake[packet..]);
+    let known = match shared.java.lock().unwrap().as_ref() {
+        Some((key, _)) => id.as_ref() == Some(key),
+        None => false,
+    };
+    if !known {
         return;
     }
-    let Ok(server) = TcpStream::connect_timeout(&shared.config.lan, Duration::from_secs(5)) else {
-        let _ = r.get_ref().shutdown(Shutdown::Both);
-        shared.sessions.fetch_sub(1, Ordering::Relaxed);
+    let Some(mut server) = enter(shared, &s) else {
+        return;
+    };
+    if server.write_all(&handshake).is_ok() {
+        let _ = crate::splice(s, server);
+    }
+    shared.sessions.fetch_sub(1, Ordering::Relaxed);
+}
+
+/// The first packet with its length before it, as it came, and where the packet starts.
+fn read_java_handshake(s: &mut TcpStream, first: [u8; 12]) -> io::Result<(Vec<u8>, usize)> {
+    let invalid = || io::Error::from(io::ErrorKind::InvalidData);
+    // Varint21FrameDecoder: a VarInt of at most three bytes.
+    let last = first[..3].iter().position(|b| b & 0x80 == 0);
+    let packet = last.ok_or_else(invalid)? + 1;
+    let length = first[..packet]
+        .iter()
+        .rev()
+        .fold(0, |n, b| (n << 7) | usize::from(b & 0x7f));
+    let end = packet + length;
+    // One with a key is longer than `first`.
+    if end < first.len() || length > MAX_JAVA_HANDSHAKE {
+        return Err(invalid());
+    }
+    let mut bytes = first.to_vec();
+    bytes.resize(end, 0);
+    s.read_exact(&mut bytes[first.len()..])?;
+    Ok((bytes, packet))
+}
+
+/// One of the [`MAX_SESSIONS`], connected to the integrated server; or `guest` is closed.
+fn enter(shared: &Shared, guest: &TcpStream) -> Option<TcpStream> {
+    if shared.sessions.fetch_add(1, Ordering::Relaxed) < MAX_SESSIONS
+        && let Ok(s) = TcpStream::connect_timeout(&shared.config.lan, Duration::from_secs(5))
+    {
+        return Some(s);
+    }
+    shared.sessions.fetch_sub(1, Ordering::Relaxed);
+    let _ = guest.shutdown(Shutdown::Both);
+    None
+}
+
+/// Connect a settled session to the integrated server and carry it.
+fn carry(shared: &Arc<Shared>, session: u64, (r, w): session::Secure, direct: bool) {
+    let Some(server) = enter(shared, r.get_ref()) else {
         return;
     };
     shared.emit(HostEvent::Connected { session, direct });
@@ -897,6 +984,7 @@ mod tests {
                     stun: Vec::new(),
                     loopback: true,
                 },
+                java_id: |_| None,
             },
             stop: AtomicBool::new(false),
             state: Mutex::new(HostState::default()),
@@ -910,6 +998,7 @@ mod tests {
             guesses: Mutex::new(Guesses::default()),
             reach: Mutex::new(None),
             renewed: AtomicBool::new(false),
+            java: Mutex::new(None),
         })
     }
 

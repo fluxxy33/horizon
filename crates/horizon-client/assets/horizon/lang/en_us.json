@@ -711,6 +711,8 @@
   "horizon.friends.code_copied": "Your invite code is copied: paste it to your friends.",
   "horizon.friends.new_code": "New Code",
   "horizon.friends.kick": "Kick",
+  "horizon.friends.copy_java": "Copy Java Address",
+  "horizon.friends.java_hint": "Without Horizon: paste the Java address in Minecraft's Multiplayer, Direct Connection.",
   "horizon.friends.finding_route": "Finding how friends can reach you…",
   "horizon.osk.caps": "CAPS",
   "horizon.osk.shift": "Shift",
