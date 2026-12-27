@@ -19,6 +19,8 @@ impl Game<'_> {
 
     pub(super) fn tick_friends(&mut self) {}
 
+    pub(super) fn open_friends(&mut self) {}
+
     /// Only reached by naming the screen (`horizon-ctl`): back to the pause menu.
     pub(super) fn draw_friends_screen(&mut self, batch: &mut HudBatch) {
         self.draw_screen_phase(batch, horizon_client::screen_draw::RenderPhase::Background);

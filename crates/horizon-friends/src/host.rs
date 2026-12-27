@@ -219,6 +219,8 @@ struct Shared {
     wrong: AtomicU32,
     guesses: Mutex<Guesses>,
     reach: Mutex<Option<Reach>>,
+    /// The relay connection was closed for a new code ([`Host::renew`]), not lost.
+    renewed: AtomicBool,
 }
 impl Shared {
     fn emit(&self, e: HostEvent) {
@@ -281,6 +283,7 @@ impl Host {
             wrong: AtomicU32::new(0),
             guesses: Mutex::new(Guesses::default()),
             reach: Mutex::new(None),
+            renewed: AtomicBool::new(false),
         });
         let mut threads = Vec::new();
         let s = shared.clone();
@@ -310,6 +313,25 @@ impl Host {
     /// Guests whose sessions are open (connecting or playing).
     pub fn sessions(&self) -> usize {
         self.shared.sessions.load(Ordering::Relaxed)
+    }
+    /// A new code with a new secret, for one that went further than it should: the old one
+    /// opens nothing any more (nor does the relay's short code), guests already in play on.
+    /// Nothing before the first code.
+    pub fn renew(&self) -> io::Result<()> {
+        {
+            let mut invite = self.shared.invite.lock().unwrap();
+            let Some(old) = invite.as_mut() else {
+                return Ok(());
+            };
+            *old = Invite::new(old.port, old.endpoints.clone(), None)?;
+        }
+        // Before the relay's next short code, which publishes the code again.
+        self.shared.publish(None);
+        if let Some(control) = self.shared.control.lock().unwrap().take() {
+            self.shared.renewed.store(true, Ordering::Relaxed);
+            let _ = control.shutdown(Shutdown::Both);
+        }
+        Ok(())
     }
     /// End the code: close the direct port, delete the router mapping, leave
     /// the relay. Sessions already playing go on until the integrated server
@@ -686,7 +708,10 @@ fn register(shared: &Arc<Shared>, relay_url: &str) -> io::Result<()> {
             Ok(m) => m,
             Err(e) => {
                 shared.control.lock().unwrap().take();
-                return if shared.stopped() || shared.guesses.lock().unwrap().retiring() {
+                return if shared.stopped()
+                    || shared.renewed.swap(false, Ordering::Relaxed)
+                    || shared.guesses.lock().unwrap().retiring()
+                {
                     Ok(())
                 } else {
                     Err(e)
@@ -884,6 +909,7 @@ mod tests {
             wrong: AtomicU32::new(0),
             guesses: Mutex::new(Guesses::default()),
             reach: Mutex::new(None),
+            renewed: AtomicBool::new(false),
         })
     }
 

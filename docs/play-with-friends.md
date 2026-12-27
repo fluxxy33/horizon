@@ -25,6 +25,11 @@ that finds the port takes the session.
 
 ## How it works
 
+**Before sharing**, the screen has two of the world options screen's settings: the default game mode, which
+friends play in, and whether they may use commands (where the world allows commands). The code is copied as soon as
+it is ready. While sharing, **Kick** sends a player away and **New Code** replaces the code: the old one, and the
+relay's short code, open nothing any more, and friends already in play on.
+
 **Hosting.** The pause menu's Friends button (vanilla's icon, beside Player Reporting) opens **Play
 with Friends** (`game/network/friends/screen.rs`); its **Start Sharing** opens the world to LAN if it isn't (Open to
 LAN's defaults), then the host's game, on its own:

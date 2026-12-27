@@ -36,6 +36,7 @@ pub enum Reachable {
 /// A player in the world besides the host.
 #[derive(Clone, Debug)]
 pub struct Guest {
+    pub id: u128,
     pub name: String,
     /// The skin's texture in the atlas.
     pub skin: String,
@@ -56,13 +57,36 @@ pub struct FriendsView {
     pub notice: Option<String>,
     /// The code was just copied.
     pub copied: bool,
+    pub setup: Setup,
+}
+/// What friends may do, chosen before sharing: the world options screen's own settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Setup {
+    /// The world's default game mode, which friends play in.
+    pub mode: i32,
+    /// Hardcore keeps its mode.
+    pub hardcore: bool,
+    /// Friends may use commands, where the world allows them.
+    pub commands: bool,
+    pub cheats: bool,
+}
+impl Setup {
+    pub fn guest_commands(self) -> bool {
+        self.commands && self.cheats
+    }
 }
 
 /// A button's action.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
+    /// The next game mode.
+    Mode,
+    Commands,
     Share,
     Copy,
+    /// A new code: the old one ends.
+    Renew,
+    Kick(u128),
     Stop,
     /// Open the troubleshooting page.
     Help,
@@ -73,6 +97,8 @@ fn grey() -> u32 {
     rgba(160, 160, 160, 255)
 }
 const WHITE: u32 = u32::MAX;
+/// `GameType`'s names, by id.
+const MODES: [&str; 4] = ["survival", "creative", "adventure", "spectator"];
 /// The state line and its colour: `ChatFormatting.GREEN`, `GOLD` and grey.
 fn state(reachable: Reachable) -> (String, u32) {
     match reachable {
@@ -107,7 +133,8 @@ struct Button {
     x: f32,
     y: f32,
     w: f32,
-    label: String,
+    h: f32,
+    label: Text,
     action: Action,
     active: bool,
 }
@@ -120,7 +147,9 @@ struct Row {
     /// None: the count of the players there is no room for.
     skin: Option<String>,
 }
-const ROW: f32 = 12.0;
+const ROW: f32 = 16.0;
+/// A Kick button's height, centred on the row's text.
+const KICK: f32 = 14.0;
 /// The state line's square.
 const DOT: f32 = 5.0;
 
@@ -174,24 +203,35 @@ fn layout(atlas: &HudAtlas, (w, h): (f32, f32), view: &FriendsView) -> Page {
             page.frame = Some([left, top, width, y - top]);
             y += 4.0;
         }
-        let half = ((width - 8.0) / 2.0).floor();
+        let third = ((width - 8.0) / 3.0).floor();
         page.buttons.push(Button {
             x: left,
             y,
-            w: half,
-            label: if view.copied {
+            w: third,
+            h: 20.0,
+            label: Text::literal(if view.copied {
                 tr("horizon.friends.copied", "Copied")
             } else {
                 tr("horizon.friends.copy_code", "Copy Code")
-            },
+            }),
             action: Action::Copy,
             active: view.code.is_some(),
         });
         page.buttons.push(Button {
-            x: left + width - half,
+            x: left + third + 4.0,
             y,
-            w: half,
-            label: tr("horizon.friends.stop_sharing", "Stop Sharing"),
+            w: third,
+            h: 20.0,
+            label: Text::literal(tr("horizon.friends.new_code", "New Code")),
+            action: Action::Renew,
+            active: view.code.is_some(),
+        });
+        page.buttons.push(Button {
+            x: left + width - third,
+            y,
+            w: third,
+            h: 20.0,
+            label: Text::literal(tr("horizon.friends.stop_sharing", "Stop Sharing")),
             action: Action::Stop,
             active: true,
         });
@@ -211,7 +251,7 @@ fn layout(atlas: &HudAtlas, (w, h): (f32, f32), view: &FriendsView) -> Page {
                 1,
             );
             add(&mut page.lines, &here, WHITE, &mut y);
-            y += 2.0;
+            y += 4.0;
             // Two columns; the last cell counts who has no room above the footer.
             let cells = 2 * ((bottom - y) / ROW).max(0.0) as usize;
             // A small window shows the players rather than the advice above them.
@@ -232,8 +272,19 @@ fn layout(atlas: &HudAtlas, (w, h): (f32, f32), view: &FriendsView) -> Page {
                 let x = left + 4.0 + (i % 2) as f32 * (width / 2.0).floor();
                 (x, y + (i / 2) as f32 * ROW)
             };
+            let kick = tr("horizon.friends.kick", "Kick");
+            let kick_w = HudBatch::text_width(atlas, &kick).ceil() + 8.0;
             for (i, guest) in view.guests.iter().take(shown).enumerate() {
                 let (x, y) = cell(i);
+                page.buttons.push(Button {
+                    x: x + (width / 2.0).floor() - 8.0 - kick_w,
+                    y: y - 3.0,
+                    w: kick_w,
+                    h: KICK,
+                    label: Text::literal(&kick),
+                    action: Action::Kick(guest.id),
+                    active: true,
+                });
                 page.rows.push(Row {
                     x,
                     y,
@@ -264,11 +315,55 @@ fn layout(atlas: &HudAtlas, (w, h): (f32, f32), view: &FriendsView) -> Page {
         );
         y += 4.0;
         add(&mut page.lines, &hint(), grey(), &mut y);
+        y += 8.0;
+        let Setup {
+            mode,
+            hardcore,
+            cheats,
+            ..
+        } = view.setup;
+        let mode = MODES[mode.clamp(0, 3) as usize];
+        let commands = if view.setup.guest_commands() {
+            "options.on"
+        } else {
+            "options.off"
+        };
+        // The world options screen's labels, whose settings these are.
+        for (x, key, value, action, active) in [
+            (
+                cx - 154.0,
+                "options.worldOptions.game_mode",
+                format!("selectWorld.gameMode.{mode}"),
+                Action::Mode,
+                !hardcore,
+            ),
+            (
+                cx + 4.0,
+                "options.worldOptions.guest.command_access",
+                commands.to_owned(),
+                Action::Commands,
+                cheats,
+            ),
+        ] {
+            page.buttons.push(Button {
+                x,
+                y,
+                w: 150.0,
+                h: 20.0,
+                label: Text::translate(
+                    "options.generic_value",
+                    &[Text::translate(key, &[]), Text::translate(&value, &[])],
+                ),
+                action,
+                active: view.shown && active,
+            });
+        }
         page.buttons.push(Button {
             x: cx - 100.0,
-            y: y + 8.0,
+            y: y + 24.0,
             w: 200.0,
-            label: tr("horizon.friends.start_sharing", "Start Sharing"),
+            h: 20.0,
+            label: Text::literal(tr("horizon.friends.start_sharing", "Start Sharing")),
             action: Action::Share,
             active: view.shown,
         });
@@ -280,7 +375,8 @@ fn layout(atlas: &HudAtlas, (w, h): (f32, f32), view: &FriendsView) -> Page {
             x: cx - 154.0,
             y: h - 27.0,
             w: 150.0,
-            label: tr("horizon.friends.troubleshooting", "Troubleshooting..."),
+            h: 20.0,
+            label: Text::literal(tr("horizon.friends.troubleshooting", "Troubleshooting...")),
             action: Action::Help,
             active: true,
         });
@@ -289,7 +385,8 @@ fn layout(atlas: &HudAtlas, (w, h): (f32, f32), view: &FriendsView) -> Page {
         x: if help { cx + 4.0 } else { cx - 100.0 },
         y: h - 27.0,
         w: if help { 150.0 } else { 200.0 },
-        label: "gui.done".to_owned(),
+        h: 20.0,
+        label: Text::translate("gui.done", &[]),
         action: Action::Done,
         active: true,
     });
@@ -308,13 +405,6 @@ fn code_lines(atlas: &HudAtlas, code: &str, width: f32) -> Vec<String> {
         }
     }
     lines
-}
-fn label(key: &str) -> Text {
-    if key.starts_with("gui.") {
-        Text::translate(key, &[])
-    } else {
-        Text::literal(key)
-    }
 }
 pub fn draw(
     batch: &mut HudBatch,
@@ -360,7 +450,7 @@ pub fn draw(
     }
     hud_layout::paint(batch, atlas, &faces);
     for b in page.buttons {
-        let hover = b.active && ui::hovered(cursor, b.x, b.y, b.w, 20.0);
+        let hover = b.active && ui::hovered(cursor, b.x, b.y, b.w, b.h);
         if matches!(b.action, Action::Done) {
             horizon_client::widgets::declare_action(
                 horizon_client::widgets::Action::Done,
@@ -368,17 +458,7 @@ pub fn draw(
                 b.active,
             );
         }
-        ui::button(
-            batch,
-            atlas,
-            b.x,
-            b.y,
-            b.w,
-            20.0,
-            &label(&b.label),
-            b.active,
-            hover,
-        );
+        ui::button(batch, atlas, b.x, b.y, b.w, b.h, &b.label, b.active, hover);
     }
     phases(horizon_client::screen_draw::RenderPhase::Foreground, batch);
 }
@@ -392,7 +472,7 @@ pub fn click(
     layout(atlas, size, view)
         .buttons
         .into_iter()
-        .find(|b| b.active && ui::hovered(cursor, b.x, b.y, b.w, 20.0))
+        .find(|b| b.active && ui::hovered(cursor, b.x, b.y, b.w, b.h))
         .map(|b| b.action)
 }
 
@@ -437,7 +517,13 @@ mod tests {
             ..sharing
         };
         let buttons = layout(&atlas, size, &with_code).buttons;
-        for action in [Action::Copy, Action::Stop, Action::Help, Action::Done] {
+        for action in [
+            Action::Copy,
+            Action::Renew,
+            Action::Stop,
+            Action::Help,
+            Action::Done,
+        ] {
             let b = buttons.iter().find(|b| b.action == action).unwrap();
             assert_eq!(
                 click(&atlas, size, (b.x + 1.0, b.y + 1.0), &with_code),
@@ -471,6 +557,7 @@ mod tests {
                         detail: detail.to_owned(),
                         guests: (0..guests)
                             .map(|i| Guest {
+                                id: i as u128,
                                 name: format!("Player{i}"),
                                 skin: String::new(),
                             })
@@ -489,11 +576,48 @@ mod tests {
                         .map(|r| r.name[1..].parse::<usize>().unwrap())
                         .sum();
                     assert_eq!(listed + counted, guests, "{size:?} {detail:?}");
-                    if guests <= 7 && detail.is_empty() {
-                        assert_eq!(counted, 0, "a full world fits: {size:?}");
+                    // Each one listed can be sent away, by their own button.
+                    let kicks: Vec<&Button> = page
+                        .buttons
+                        .iter()
+                        .filter(|b| matches!(b.action, Action::Kick(_)))
+                        .collect();
+                    assert_eq!(kicks.len(), listed);
+                    for (i, b) in kicks.iter().enumerate() {
+                        assert!(b.y + b.h <= size.1 - 27.0);
+                        assert_eq!(
+                            click(&atlas, size, (b.x + 1.0, b.y + 1.0), &view),
+                            Some(Action::Kick(i as u128))
+                        );
+                    }
+                    if guests <= 4 && detail.is_empty() {
+                        assert_eq!(counted, 0, "a few friends fit: {size:?}");
                     }
                 }
             }
+        }
+    }
+
+    /// Hardcore keeps its mode, and commands need a world that allows them.
+    #[test]
+    fn the_settings_follow_the_world() {
+        let atlas = atlas();
+        for (hardcore, cheats) in [(false, true), (true, false)] {
+            let view = FriendsView {
+                shown: true,
+                setup: Setup {
+                    hardcore,
+                    commands: true,
+                    cheats,
+                    ..Setup::default()
+                },
+                ..FriendsView::default()
+            };
+            assert_eq!(view.setup.guest_commands(), cheats);
+            let buttons = layout(&atlas, (427.0, 240.0), &view).buttons;
+            let active = |action| buttons.iter().find(|b| b.action == action).unwrap().active;
+            assert_eq!(active(Action::Mode), !hardcore);
+            assert_eq!(active(Action::Commands), cheats);
         }
     }
 }
