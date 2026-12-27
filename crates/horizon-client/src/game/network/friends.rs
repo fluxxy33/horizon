@@ -10,14 +10,16 @@
 //! horizon-official.
 use super::{Game, lan::LanSettings};
 use horizon_client::{Result, hud::HudBatch, lang, text::Text};
-use horizon_friends::{Host, HostConfig, HostEvent, PathMode, host::DEFAULT_PORT, reach, stun};
+use horizon_friends::{
+    Host, HostConfig, HostEvent, HostState, PathMode, host::DEFAULT_PORT, reach, stun,
+};
 use horizon_protocol::{GAME_VERSION, PROTOCOL_VERSION};
 use std::time::{Duration, Instant};
 
 #[path = "friends/screen.rs"]
 mod screen;
 
-use screen::{self as friends_screen, Action, FriendsView};
+use screen::{self as friends_screen, Action, FriendsView, Guest, Reachable};
 pub use screen::{TITLE, title};
 
 pub(super) struct Sharing {
@@ -53,6 +55,48 @@ fn stun_servers() -> Vec<String> {
 
 fn env_flag(name: &str, default: bool) -> bool {
     std::env::var(name).map_or(default, |v| v != "0")
+}
+
+/// What the screen says under who can join: what to do when friends on the
+/// internet can't, and how the relay is doing.
+fn friends_detail(state: &HostState, reachable: Reachable) -> String {
+    let mut parts = Vec::new();
+    match (&state.verdict, reachable) {
+        (_, Reachable::Finding | Reachable::Anywhere) => {}
+        (Some(reach::Verdict::LocalOnly { cgnat: true }), _) => parts.push(lang::get_or(
+            "horizon.friends.shared_address",
+            "Your provider or a second router shares your address, so opening a port isn't enough. Use Tailscale, ZeroTier or a relay.",
+        )),
+        _ => {
+            parts.push(
+                lang::get_or(
+                    "horizon.friends.open_port",
+                    "For friends on the internet: turn on UPnP on your router, or forward TCP port %s to this computer.",
+                )
+                .replacen("%s", &state.port.to_string(), 1),
+            );
+            if let Some(ip) = state.lan_ip {
+                parts.push(
+                    lang::get_or(
+                        "horizon.friends.computer_address",
+                        "This computer's address: %s.",
+                    )
+                    .replacen("%s", &ip.to_string(), 1),
+                );
+            }
+        }
+    }
+    if let Some(short) = &state.short {
+        parts.push(
+            lang::get_or("horizon.friends.short_code", "Short code for the relay: %s").replacen(
+                "%s",
+                &short.to_string(),
+                1,
+            ),
+        );
+    }
+    parts.extend(state.relay_problem.clone());
+    parts.join(" ")
 }
 
 impl Game<'_> {
@@ -256,17 +300,6 @@ impl Game<'_> {
 
     /// What Play with Friends shows.
     pub(super) fn friends_view(&self) -> FriendsView {
-        let guests = match &self.lan {
-            Some(h) => h.hub.guests.iter().map(|g| g.name.clone()).collect(),
-            // On the server thread: the other players the server lists.
-            None if self.integrated.is_some() => {
-                let me = self.options.player_name();
-                let mut names = self.remote_online_names().unwrap_or_default();
-                names.retain(|n| *n != me);
-                names
-            }
-            None => Vec::new(),
-        };
         let Some(s) = &self.friends else {
             return FriendsView {
                 shown: self.remote.is_none() || self.integrated.is_some(),
@@ -274,38 +307,51 @@ impl Game<'_> {
             };
         };
         let state = s.host.state();
-        let mut status = if s.code.is_none() {
-            lang::get_or(
-                "horizon.friends.finding_route",
-                "Finding how friends can reach you…",
-            )
-        } else {
-            state.summary.clone()
-        };
-        if let Some(short) = &state.short {
-            status.push_str(&format!(" Short code for the relay: {short}."));
-        }
-        if let Some(problem) = &state.relay_problem {
-            status.push(' ');
-            status.push_str(problem);
-        }
-        let reachable = matches!(
+        let anywhere = matches!(
             state.verdict,
             Some(reach::Verdict::Mapped(_) | reach::Verdict::Public)
         ) || state.short.is_some();
+        let reachable = match &s.code {
+            None => Reachable::Finding,
+            Some(_) if anywhere => Reachable::Anywhere,
+            Some(_) => Reachable::Network,
+        };
         FriendsView {
             shown: true,
             sharing: true,
             code: s.code.clone(),
-            status,
             reachable,
-            help: (!reachable && s.code.is_some()).then(|| reach::HELP_URL.to_owned()),
-            guests,
+            detail: friends_detail(&state, reachable),
+            help: (reachable == Reachable::Network).then(|| reach::HELP_URL.to_owned()),
+            guests: self.friends_guests(),
             notice: s.notice.clone(),
             copied: s
                 .copied
                 .is_some_and(|t| t.elapsed() < Duration::from_secs(2)),
         }
+    }
+
+    /// The players in the world besides the host, by name.
+    fn friends_guests(&self) -> Vec<Guest> {
+        let mut players: Vec<(u128, String)> = match (&self.lan, &self.remote) {
+            (Some(h), _) => {
+                let guests = h.hub.guests.iter();
+                guests.map(|g| (g.uuid, g.name.clone())).collect()
+            }
+            // On the server thread: the other players the server lists.
+            (None, Some(r)) if self.integrated.is_some() => {
+                let me = r.profile();
+                let others = r.tab_players.values().filter(|p| p.uuid != me);
+                others.map(|p| (p.uuid, p.name.clone())).collect()
+            }
+            _ => Vec::new(),
+        };
+        players.sort_by(|a, b| a.1.cmp(&b.1));
+        let guest = |(id, name)| Guest {
+            name,
+            skin: self.player_face_skin(id),
+        };
+        players.into_iter().map(guest).collect()
     }
 
     /// `horizon-ctl friends ...`.
@@ -331,14 +377,14 @@ impl Game<'_> {
                     "sharing": view.sharing,
                     "code": view.code,
                     "short": state.as_ref().and_then(|s| s.short.as_ref().map(ToString::to_string)),
-                    "summary": view.status,
-                    "reachable": view.reachable,
+                    "summary": state.as_ref().map_or("", |s| s.summary.as_str()),
+                    "reachable": view.reachable == Reachable::Anywhere,
                     "verdict": state.as_ref().and_then(|s| s.verdict.as_ref().map(|v| format!("{v:?}"))),
                     "direct_port": state.as_ref().map(|s| s.port),
                     "sessions": self.friends.as_ref().map_or(0, |s| s.host.sessions()),
                     "direct": self.friends.as_ref().map_or(0, |s| s.paths.0),
                     "relayed": self.friends.as_ref().map_or(0, |s| s.paths.1),
-                    "guests": view.guests,
+                    "guests": view.guests.iter().map(|g| &g.name).collect::<Vec<_>>(),
                     "lan_port": self.lan_port(),
                 })))
             }

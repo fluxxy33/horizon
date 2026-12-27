@@ -18,7 +18,7 @@ use crate::{
 use std::{
     collections::HashMap,
     io::{self, BufReader},
-    net::{IpAddr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
@@ -92,6 +92,8 @@ pub struct HostState {
     /// Why the relay isn't serving, when one is configured.
     pub relay_problem: Option<String>,
     pub port: u16,
+    /// Where a port forwarded by hand should point.
+    pub lan_ip: Option<Ipv4Addr>,
 }
 
 #[derive(Debug)]
@@ -367,6 +369,7 @@ fn share(shared: Arc<Shared>, port: u16) {
             reach.summary()
         };
         s.verdict = Some(reach.verdict());
+        s.lan_ip = reach.lan_ip();
     }
     *shared.invite.lock().unwrap() = Some(invite);
     *shared.reach.lock().unwrap() = Some(reach);
