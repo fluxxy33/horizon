@@ -204,6 +204,8 @@ impl Launcher {
                             self.client_error = account::with_unsaved(self.client_error.take());
                         }
                     }
+                    // No game started: the registry update it stopped runs now.
+                    self.update_registry_after_exit();
                 }
                 Msg::PlayStep(step) => {
                     if let Some(line) = self.play_step.said(self.starting_client.is_some(), step) {

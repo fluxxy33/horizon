@@ -37,6 +37,8 @@ pub(super) struct PreparedWorld {
     pub rand_sequences: horizon_client::random_sequences::RandomSequences,
     pub locator: Option<Arc<VanillaTerrain>>,
     pub loot: horizon_client::structure_blocks::LootSnapshot,
+    /// The built-in data pack's registry files, for the check of the world's selected packs.
+    pub registry_files: Option<functions::PreparedFiles>,
     /// The owner's offline UUID and the account's, when an older world moved its
     /// owner at open (`playerdata::migrate_owner`): entities migrate as they load.
     pub owner_migration: Option<(u128, u128)>,
@@ -130,16 +132,29 @@ impl WorldRequest {
             loot();
             return self.prepare_world(res, pack, options, settings, upgrade);
         }
-        // The loot data does not need the world: it loads beside it (the generator's decoration
-        // keeps one core busy) and is done before it opens.
+        // The loot data and the built-in pack's registry files do not need the world: they load
+        // beside it (the generator's decoration keeps one core busy) and are done before it opens.
         std::thread::scope(|scope| {
             let loot = horizon_guest_stack::builder()
                 .spawn_scoped(scope, loot)
                 .expect("loot loader thread");
+            let registry_files = horizon_guest_stack::builder()
+                .spawn_scoped(scope, || {
+                    startup::time("world.registry_files", || {
+                        functions::PreparedFiles::read(&pack.data_source)
+                    })
+                })
+                .expect("registry file loader thread");
             let prepared = self.prepare_world(res, pack, options, settings, upgrade);
             loot.join()
                 .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-            prepared
+            let registry_files = registry_files
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            prepared.map(|prepared| PreparedWorld {
+                registry_files: Some(registry_files),
+                ..prepared
+            })
         })
     }
 
@@ -417,7 +432,7 @@ impl WorldRequest {
                 level.world_gen_settings.as_ref(),
             )
         });
-        Dim::set_extra(shapes.extra.iter().map(|level| level.id));
+        Dim::set_extra(shapes.extra().iter().map(|level| level.id));
         // The bounded registry-loader leaf slice: fail world preparation before streaming,
         // rather than letting the flat-generator fallback swallow a selected pack's codec error.
         let (overrides, _) = worldgen_overrides_of(
@@ -508,6 +523,7 @@ impl WorldRequest {
             rand_sequences,
             locator,
             loot,
+            registry_files: None,
             owner_migration,
         })
     }
@@ -1176,7 +1192,7 @@ pub(super) fn shapes_of(
             })
         })
         .collect();
-    shapes.extra = extra.leak();
+    shapes.set_extra(&extra);
     shapes
 }
 
@@ -1205,7 +1221,7 @@ fn set_level_types(
         "minecraft:the_end",
     ]
     .into_iter()
-    .chain(shapes.extra.iter().map(|level| level.id))
+    .chain(shapes.extra().iter().map(|level| level.id))
     .collect();
     let mut facts = Vec::new();
     for level in &levels {
@@ -1536,6 +1552,13 @@ pub(super) fn make_streaming(
     } else {
         None
     };
+    let register_snow_start_offset = |terrain: Option<&VanillaTerrain>| {
+        if let Ok(key) = horizon_core::LevelKey::parse(dim.id()) {
+            let offset =
+                terrain.and_then(|t| t.generator_data().tectonic_settings().snow_start_offset);
+            horizon_world::level::register_tectonic_snow_start_offset(key, offset);
+        }
+    };
     let flat_vanilla = if let (Some(settings), Some((overrides, level_type))) =
         (flat_settings, &flat_overrides)
     {
@@ -1549,15 +1572,7 @@ pub(super) fn make_streaming(
         ) {
             Ok(mut terrain) => {
                 terrain.add_mod_signs(res.facts());
-                if let Ok(key) = horizon_core::LevelKey::parse(dim.id()) {
-                    horizon_world::level::register_tectonic_snow_start_offset(
-                        key,
-                        terrain
-                            .generator_data()
-                            .tectonic_settings()
-                            .snow_start_offset,
-                    );
-                }
+                register_snow_start_offset(Some(&terrain));
                 Some(Arc::new(terrain))
             }
             Err(e) if automatic_structures && settings.structure_candidates.is_some() => {
@@ -1578,11 +1593,6 @@ pub(super) fn make_streaming(
     let register_sea_level = |sea_level: i32| {
         if let Ok(key) = horizon_core::LevelKey::parse(dim.id()) {
             horizon_world::level::register_sea_level(key, sea_level);
-        }
-    };
-    let register_snow_start_offset = |offset: Option<i32>| {
-        if let Ok(key) = horizon_core::LevelKey::parse(dim.id()) {
-            horizon_world::level::register_tectonic_snow_start_offset(key, offset);
         }
     };
     let register_flat_sea_level = || {
@@ -1728,9 +1738,7 @@ pub(super) fn make_streaming(
                 configure_seeds(&inner)?;
                 inner.add_mod_signs(res.facts());
                 register_sea_level(inner.sea_level());
-                register_snow_start_offset(
-                    inner.generator_data().tectonic_settings().snow_start_offset,
-                );
+                register_snow_start_offset(Some(&inner));
                 let inner = Arc::new(inner);
                 inner.load_structure_mobs_behind();
                 inner.set_alias(alias.clone());
@@ -1814,7 +1822,7 @@ pub(super) fn make_streaming(
         inner.add_mod_signs(res.facts());
         configure_seeds(&inner)?;
         register_sea_level(inner.sea_level());
-        register_snow_start_offset(inner.generator_data().tectonic_settings().snow_start_offset);
+        register_snow_start_offset(Some(&inner));
         let inner = Arc::new(inner);
         // The first mob a fresh chunk generates needs the mob data: read it now,
         // off the server's tick (#13857). The End's chunks generate none.

@@ -816,7 +816,8 @@ impl Launcher {
             return;
         }
         // The folder this start reads, a pack's carried mods among it: never one being ported.
-        let instance = (self.instances.list.iter()).find(|i| Some(&i.id) == instance_id.as_ref());
+        let instance = (instance_id.as_deref())
+            .and_then(|id| self.instances.list.iter().find(|i| i.matches_home_id(id)));
         let work = (self.starting_pack.clone()).or_else(|| instance.map(|i| i.work.clone()));
         let refused = match work.as_deref().and_then(|w| self.pack_folder_busy(w)) {
             Some(why) => Some(tr(why).into()),
@@ -861,7 +862,11 @@ impl Launcher {
             .instances
             .list
             .iter()
-            .find(|i| Some(&i.id) == instance_id.as_ref())
+            .find(|i| {
+                instance_id
+                    .as_deref()
+                    .is_some_and(|id| i.matches_home_id(id))
+            })
             .filter(|_| self.starting_pack.is_none());
         let auto = selected.map(|i| mods_page::AutoTarget {
             instance: i.clone(),

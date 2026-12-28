@@ -428,6 +428,8 @@ struct GameLevel<'w> {
     cake_probe: bool,
     cake_requested: std::cell::Cell<bool>,
     cake_answer: Option<bool>,
+    /// The stack being placed (`BlockPlaceContext.getItemInHand`), for `can_be_replaced`.
+    placed_stack: Option<ItemStack>,
     api_level: Option<mod_api::LevelRef>,
     positions: piston_carry_state::PositionState<'w>,
     border: &'w horizon_core::geometry::border::BorderGeometry,
@@ -963,10 +965,10 @@ pub struct PackResources {
 }
 
 /// A quick craft drag as the screen draws it: each dragged slot's count and
-/// whether the slot caps it (None: hidden), and what stays in hand.
+/// whether the slot caps it, and what stays in hand.
 struct DragView {
-    slots: HashMap<usize, Option<(u32, bool)>>,
-    left: Option<u32>,
+    slots: HashMap<usize, (u32, bool)>,
+    left: u32,
 }
 fn equipment_modifier_applies(group: &str, slot: &str) -> bool {
     group == slot
@@ -1499,6 +1501,8 @@ struct Game<'a> {
         std::cell::RefCell<horizon_client::fast_hash::FxHashMap<u32, armor_stands::StandDraw>>,
     /// The glowing entities' silhouettes this frame (game/entities/glowing.rs).
     glowing_vertices: std::cell::RefCell<Vec<Vertex>>,
+    /// The hand's vertices a mod's pipeline shades this frame, with its slot (`shade_hand`).
+    hand_shading: Vec<(std::ops::Range<u32>, u32)>,
     /// Client mods' sounds (`play_local_sound`): those waiting for the next audio update
     /// (`tick_sound_engine`), the stops and fades asked of them, and their handles.
     mod_sounds: native_local_sounds::ModSounds,
@@ -1521,6 +1525,8 @@ struct Game<'a> {
     pad: pad::Pads,
     /// Play touch controls (Android touch input, part 11a).
     touch_play: android_touch::PlayTouch,
+    /// Menu touch gesture state (Android touch input, parts 9a/11b).
+    touch_menu: android_menu::MenuTouch,
     /// The registered input source, this player's own (`None`: the pad modules answer).
     input_source: Option<Box<dyn horizon_client::input_source::InputSource>>,
     frames: u64,
@@ -2164,6 +2170,8 @@ struct Game<'a> {
     mod_container_viewers: HashMap<(&'static str, (i32, i32, i32)), (u32, i64)>,
     /// Where item entities are, while the block entities tick (hoppers).
     item_columns: Option<machines::ItemColumns>,
+    /// The vehicle and item lists as the block entity pass in progress last looked at them.
+    pass_stamps: Option<block_entity_ticks::PassStamps>,
     /// The item columns for one pass of the players' pickups
     /// (`tick_guests`), rebuilt after any write to the items (a pickup, a
     /// command, an explosion): see `item_columns`.
@@ -3465,6 +3473,20 @@ impl Game<'_> {
     ) -> R {
         self.with_level_players(false, f)
     }
+    /// `with_level` for a placement from `stack`, which the mod blocks asked whether they may be
+    /// replaced (`can_be_replaced`) then see. It is copied only when one of them listens.
+    pub(super) fn with_placed_stack<R>(
+        &mut self,
+        stack: &ItemStack,
+        f: impl FnOnce(&Behaviours, &mut GameLevel<'_>, &mut Ticks) -> R,
+    ) -> R {
+        let placed = mod_api::__private::has_part_hook(mod_api::HookId::CanBeReplaced)
+            .then(|| stack.clone());
+        self.with_level(|behaviours, level, ticks| {
+            level.placed_stack = placed;
+            f(behaviours, level, ticks)
+        })
+    }
     /// Read-only `GameLevel` view for dry-run queries (such as `LevelRef::state_for_placement`):
     /// shares `GameLevel` construction with [`with_level`](Self::with_level), but skips entity/trigger/
     /// container snapshots and `ensure_stateful_entity_table`, passes `&GameLevel` and `&Ticks` shared,
@@ -3564,9 +3586,8 @@ impl Game<'_> {
             .map(|p| [p.position.x, p.position.y, p.position.z])
             .chain(guest_fire)
             .collect();
-        let mut trigger_hooks: Vec<(Aabb, bool)> = self
-            .hook
-            .iter()
+        let mut trigger_hooks: Vec<(Aabb, bool)> = fishing::hook_in(&self.hook, self.dim)
+            .into_iter()
             .map(|h| (h.bounds(), h.applies_block_effects()))
             .collect();
         trigger_hooks.extend(guest_hooks);
@@ -3689,6 +3710,7 @@ impl Game<'_> {
             cake_probe: false,
             cake_requested: std::cell::Cell::new(false),
             cake_answer: None,
+            placed_stack: None,
             api_level: self.level(self.dim.id()),
             command_block_transition: None,
             positions: piston_carry_state::PositionState {
@@ -6818,6 +6840,7 @@ impl Game<'_> {
             rand_sequences,
             locator,
             loot,
+            registry_files,
             owner_migration,
         } = prepared;
         self.server_loot = loot;
@@ -6838,8 +6861,9 @@ impl Game<'_> {
         self.end.set_locator(locator);
         self.share_spawn_conditions();
         self.score = Default::default();
-        let stack = startup::time("open.datapacks", || {
-            self.open_world_datapacks(&level.enabled_features)
+        let stack = startup::time("open.datapacks", || match registry_files {
+            Some(files) => self.open_world_datapacks_with(&level.enabled_features, Some(files)),
+            None => self.open_world_datapacks(&level.enabled_features),
         })?;
         if let Some(tables) = &self.world_tables {
             for id in [
@@ -6848,7 +6872,7 @@ impl Game<'_> {
                 "minecraft:the_end",
             ]
             .into_iter()
-            .chain(shapes.extra.iter().map(|level| level.id))
+            .chain(self.level_shapes.extra().iter().map(|level| level.id))
             {
                 if let Ok(key) = horizon_core::LevelKey::parse(id) {
                     tables.bound.publish_level(key);
@@ -7133,6 +7157,7 @@ impl Game<'_> {
         // worldgen bundle) alive; the empty generator lets them go (#19332).
         self.forget_streaming_terrain();
         self.world = Game::world_for_mods(self.res.facts().air, 0);
+        self.level_shapes = Default::default();
         self.player = None;
         self.native_camera_frame = None;
         // `LocalPlayer`'s constructor: `KeyMapping.resetToggleKeys`, so a sneak or sprint toggled
@@ -9939,6 +9964,7 @@ impl Game<'_> {
         self.custom_sky_frame([camera.x, camera.y, camera.z], &sky, (rain, thunder), title);
         pr.lap("pr_celestial");
         let (mut hand, hand_items) = if title || self.scoping() {
+            self.hand_shading.clear();
             Default::default()
         } else {
             self.hand_geometry(camera_alpha)
@@ -10241,6 +10267,7 @@ impl Game<'_> {
                 renderer.stage_block_instances(&mut self.block_instances.borrow_mut());
                 renderer.stage_particle_quads(&mut self.particle_quads);
                 renderer.set_outline_radius(outline_radius);
+                renderer.set_hand_shading(&self.hand_shading);
                 consume(renderer, &frame)
             }
             None => Err("renderer".into()),
@@ -12474,6 +12501,7 @@ impl<'a> Game<'a> {
             distant_entities: Default::default(),
             stand_draws: Default::default(),
             glowing_vertices: Default::default(),
+            hand_shading: Default::default(),
             mod_sounds: Default::default(),
             mod_clear_particles: Default::default(),
             pack_ids: None,
@@ -12490,6 +12518,7 @@ impl<'a> Game<'a> {
             last_input: now,
             pad: Default::default(),
             touch_play: Default::default(),
+            touch_menu: Default::default(),
             input_source: play_input::input_source(role),
             frames: 0,
             framerate_limit_answer: None,
@@ -12818,6 +12847,7 @@ impl<'a> Game<'a> {
             mod_screen: None,
             mod_container_viewers: HashMap::new(),
             item_columns: None,
+            pass_stamps: None,
             pickup_columns: None,
             pass_mobs: None,
             geyser_early_launches: Vec::new(),

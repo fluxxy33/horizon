@@ -34,6 +34,9 @@ mod item_pictures;
 mod material_name_tests;
 mod menu_pictures;
 mod model_reducing;
+mod pack_sprites;
+pub use pack_sprites::GuiAtlasLayout;
+pub(crate) use pack_sprites::GuiQuad;
 mod pack_text;
 pub mod pictures;
 pub use item_pictures::ItemPictureFace;
@@ -117,6 +120,7 @@ pub(crate) fn missing_image() -> Vec<u8> {
 }
 pub struct HudAtlas {
     pictures: std::sync::Mutex<pictures::Cache>,
+    pack_sprite_atlas: Option<pack_sprites::PackSpriteAtlas>,
     /// Identity of this packed atlas, used to invalidate cached model UV data
     /// even when a resource reload places sprites at the same coordinates.
     /// Client mods' dynamic textures (`dynamic_textures`) add and remove
@@ -1251,6 +1255,9 @@ impl HudAtlas {
             None,
         )?;
         pack_text::load_shaders(&mut atlas, root, defaults);
+        if atlas.blit_shader.is_some() && !atlas.gui_sprites.is_empty() {
+            atlas.pack_sprite_atlas = pack_sprites::PackSpriteAtlas::new(&atlas);
+        }
         atlas.model_shaders = crate::gfx::core_models::ModelShaders::load(root, defaults);
         atlas.sprite_modifiers = std::sync::Arc::new(sprite_modifiers::SpriteModifiers::read(
             root,
@@ -1329,6 +1336,7 @@ impl HudAtlas {
             height: 1,
             sprites: HashMap::new(),
             gui_sprites: HashMap::new(),
+            pack_sprite_atlas: None,
             at_scale_one: HashMap::new(),
             object_skins: HashMap::new(),
             object_skins_revision: Self::next_revision(),
@@ -1409,6 +1417,7 @@ impl HudAtlas {
             height,
             sprites,
             gui_sprites: HashMap::new(),
+            pack_sprite_atlas: None,
             at_scale_one: HashMap::new(),
             translucent: HashSet::new(),
             flags: HashMap::new(),
@@ -2283,6 +2292,7 @@ impl HudAtlas {
             height,
             sprites,
             gui_sprites,
+            pack_sprite_atlas: None,
             at_scale_one,
             object_skins: HashMap::new(),
             object_skins_revision: Self::next_revision(),
@@ -2484,8 +2494,25 @@ impl HudGlyphScratch {
     }
 }
 
+/// A scale about a point and then a move, in GUI px.
+#[derive(Clone, Copy)]
+struct Placement {
+    origin: [f32; 2],
+    scale: f32,
+    offset: [f32; 2],
+}
+
+impl Placement {
+    /// Where the coordinate `at` of `axis` goes.
+    fn at(self, axis: usize, at: f32) -> f32 {
+        self.origin[axis] + (at - self.origin[axis]) * self.scale + self.offset[axis]
+    }
+}
+
 /// One frame of overlay geometry in GUI pixels.
 pub struct HudBatch {
+    /// Where [`HudBatch::draw_transformed`] is putting what is being drawn.
+    placement: Option<Placement>,
     pub pictures: Vec<Arc<pictures::Picture>>,
     item_pictures: Vec<Arc<item_pictures::ItemPicture>>,
     pub vertices: Vec<HudVertex>,
@@ -2793,6 +2820,7 @@ impl HudBatch {
     }
     fn with_gui_size(gui: horizon_client_input::window::GuiSize) -> Self {
         Self {
+            placement: None,
             pictures: Vec::new(),
             vertices: Vec::new(),
             scale: gui.scale as f32,
@@ -3308,6 +3336,13 @@ impl HudBatch {
                 v.depth = ((max - v.depth) / span * far).clamp(0.0, 1.0);
             }
         }
+        let clip = match self.placement {
+            Some(to) => {
+                let [x0, y0, x1, y1] = clip;
+                [to.at(0, x0), to.at(1, y0), to.at(0, x1), to.at(1, y1)]
+            }
+            None => clip,
+        };
         let [x0, y0, x1, y1] = clip.map(|v| (v * self.scale).max(0.0) as u32);
         Some([x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0)])
     }
@@ -3343,6 +3378,58 @@ impl HudBatch {
             let w = r.w as f32 * fraction;
             r.u1 = r.u0 + (r.u1 - r.u0) * fraction;
             self.rect_uv(x, y, w, r.h as f32, r, u32::MAX);
+        }
+    }
+    /// Runs `draw`, then scales what it drew by `scale` about `origin` and moves it by
+    /// `offset`, in GUI px: the vertices and, unlike [`Self::scale_since`], the scissors drawn
+    /// with them. A depth scissor is in whole pixels, so it is cut from the clip where it ends
+    /// up, as `draw` sets it. Not for nesting.
+    pub fn draw_transformed(
+        &mut self,
+        origin: [f32; 2],
+        scale: f32,
+        offset: [f32; 2],
+        draw: impl FnOnce(&mut Self),
+    ) {
+        if scale == 1.0 && offset == [0.0; 2] {
+            draw(self);
+            return;
+        }
+        let start = self.vertices.len();
+        let placement = Placement {
+            origin,
+            scale,
+            offset,
+        };
+        self.placement = Some(placement);
+        draw(self);
+        self.placement = None;
+        let to = |axis, at| placement.at(axis, at);
+        for v in &mut self.vertices[start..] {
+            v.pos = [to(0, v.pos[0]), to(1, v.pos[1])];
+        }
+        let start = start as u32;
+        let first = self.blends.partition_point(|(range, _)| range.end <= start);
+        // The run at `start` can have been coalesced with what was drawn just before it.
+        if let Some((range, blend)) = self.blends.get_mut(first)
+            && range.start < start
+        {
+            let tail = (start..range.end, *blend);
+            range.end = start;
+            self.blends.insert(first + 1, tail);
+        }
+        // These scissors are `[x0, y0, x1, y1]` in GUI px, as float bits.
+        let gui = |clip: [u32; 4]| {
+            let [x0, y0, x1, y1] = clip.map(f32::from_bits);
+            [to(0, x0), to(1, y0), to(0, x1), to(1, y1)].map(f32::to_bits)
+        };
+        for (range, blend) in &mut self.blends {
+            if range.start < start {
+                continue;
+            }
+            if let Blend::GuiFill(_, Some(clip)) | Blend::PackBlitClipped(_, clip) = blend {
+                *clip = gui(*clip);
+            }
         }
     }
     /// Clip the quads drawn since `start` to `[x0, x1) x [y0, y1)` (the
@@ -4425,7 +4512,9 @@ const GUI_ADDITIVE: wgpu::BlendState = wgpu::BlendState {
 };
 
 pub struct HudRenderer {
-    pictures: HashMap<u64, (Arc<pictures::Picture>, wgpu::BindGroup)>,
+    pictures: HashMap<u64, pictures::GpuPicture>,
+    pack_sprite_animation: Option<pack_sprites::Animation>,
+    pack_sprite_upload_failed: bool,
     dynamic_groups: HashMap<u32, (u64, wgpu::BindGroup)>,
     dynamic_missing_group: Option<wgpu::BindGroup>,
     pub sprite_animations: Vec<(Rect, crate::sprites::SpriteAnimation, (usize, usize, u32))>,
@@ -4754,6 +4843,8 @@ impl HudRenderer {
         });
         Ok(Self {
             pictures: HashMap::new(),
+            pack_sprite_animation: None,
+            pack_sprite_upload_failed: false,
             dynamic_groups: HashMap::new(),
             dynamic_missing_group: None,
             atlas_texture: None,
@@ -4892,6 +4983,8 @@ impl HudRenderer {
         // The pictures are made again with the new shader's bind groups.
         self.pictures.clear();
         self.pack_blit_groups.clear();
+        self.pack_sprite_animation = None;
+        self.pack_sprite_upload_failed = false;
         self.item_pictures.clear();
         self.pack_blit = shader.and_then(|shader| {
             pack_text::PackText::new(
@@ -4913,6 +5006,22 @@ impl HudRenderer {
         for (_, _, previous) in &mut self.sprite_animations {
             *previous = (usize::MAX, 0, 0);
         }
+        if let Some(animation) = &mut self.pack_sprite_animation {
+            for sprite in &mut animation.sprites {
+                sprite.previous = None;
+            }
+        }
+    }
+    /// Gives back the oversized items' textures: the next `prepare` makes them again.
+    pub(crate) fn release_item_pictures(&mut self) {
+        self.item_pictures.clear();
+    }
+    /// Back to the window's scale after a scaled screenshot's frame, drawn or refused. Its
+    /// pictures' textures go with it: the next attempt and the window's next frame make
+    /// their targets before the HUD is prepared, and need that memory.
+    pub(crate) fn end_capture(&mut self) {
+        self.zoom = 1.0;
+        self.release_item_pictures();
     }
     /// Stage `patches` into the shared atlas texture.
     pub fn upload_patches(
@@ -4982,6 +5091,7 @@ impl HudRenderer {
         size: [u32; 2],
     ) {
         self.prepare_pictures(device, uploads, encoder, batch);
+        self.prepare_pack_sprite_animation(uploads, encoder);
         self.prepare_dynamic_textures(device, uploads, encoder, batch);
         self.upload_patches(uploads, encoder, &batch.patches);
         if batch.vertices.is_empty() || size.contains(&0) {
@@ -5030,6 +5140,7 @@ impl HudRenderer {
                 uploads,
                 encoder,
                 batch,
+                self.zoom,
                 item,
                 self.pack_blit.as_ref(),
             );
@@ -8942,6 +9053,7 @@ texture=wide",
         // Odd scaled dimensions, odd image sizes and an oversized panel.
         for (width, height) in [(640, 360), (641, 361), (456, 256), (534, 300), (100, 100)] {
             let batch = HudBatch {
+                placement: None,
                 pictures: Vec::new(),
                 vertices: Vec::new(),
                 scale: 3.0,
@@ -8991,6 +9103,7 @@ texture=wide",
         // Downstream callers can still construct `HudBatch` by struct literal using only
         // its original public fields.
         let literal = HudBatch {
+            placement: None,
             pictures: Vec::new(),
             vertices: Vec::new(),
             scale: 1.0,
@@ -9388,5 +9501,71 @@ texture=wide",
         obj_scratch.clear();
         assert!(obj_scratch.is_empty());
         assert!(obj_scratch.capacity() >= 1);
+    }
+}
+
+#[cfg(test)]
+mod transform_since_tests {
+    use super::*;
+
+    #[test]
+    fn a_transform_moves_the_scissors_with_what_was_drawn() {
+        let mut batch = HudBatch::scratch([320, 240]);
+        batch.scale = 2.0;
+        let quad = |batch: &mut HudBatch| {
+            batch.quad(
+                [[10.0, 20.0], [30.0, 20.0], [30.0, 40.0], [10.0, 40.0]],
+                [[0.0; 2]; 4],
+                u32::MAX,
+            );
+        };
+        let clip = [10.0_f32, 20.0, 30.0, 40.0].map(f32::to_bits);
+        // Both runs share the blend, so they are coalesced into one.
+        quad(&mut batch);
+        batch.blend_since(0, Blend::GuiFill(GuiFill::Alpha, Some(clip)));
+        batch.draw_transformed([10.0, 20.0], 0.5, [4.0, -30.0], |batch| {
+            quad(batch);
+            batch.blend_since(6, Blend::GuiFill(GuiFill::Alpha, Some(clip)));
+            quad(batch);
+            batch.depth_since(12, [10.0, 20.0, 30.0, 40.0]);
+        });
+
+        assert_eq!(batch.vertices[0].pos, [10.0, 20.0]);
+        assert_eq!(batch.vertices[6].pos, [14.0, -10.0]);
+        let moved = [14.0_f32, -10.0, 24.0, 0.0].map(f32::to_bits);
+        assert_eq!(
+            batch.blends,
+            [
+                (0..6, Blend::GuiFill(GuiFill::Alpha, Some(clip))),
+                (6..12, Blend::GuiFill(GuiFill::Alpha, Some(moved))),
+                // In pixels, two a GUI px; what goes above the screen is cut off.
+                (12..18, Blend::Depth([28, 0, 20, 0])),
+            ]
+        );
+    }
+}
+
+#[cfg(test)]
+mod transform_depth_tests {
+    use super::*;
+
+    #[test]
+    fn a_depth_scissor_is_cut_from_the_clip_where_it_ends_up() {
+        let mut batch = HudBatch::scratch([320, 240]);
+        batch.scale = 1.0;
+        batch.draw_transformed([0.0, 0.0], 4.0, [100.0, 0.0], |batch| {
+            batch.quad([[0.0; 2]; 4], [[0.0; 2]; 4], u32::MAX);
+            batch.depth_since(0, [10.7, 20.7, 26.7, 36.7]);
+            // Left of the screen before the move, on it after.
+            batch.quad([[0.0; 2]; 4], [[0.0; 2]; 4], u32::MAX);
+            batch.depth_since(6, [-20.0, 0.0, -4.0, 16.0]);
+        });
+        assert_eq!(
+            batch.blends,
+            [
+                (0..6, Blend::Depth([142, 82, 64, 64])),
+                (6..12, Blend::Depth([20, 0, 64, 64])),
+            ]
+        );
     }
 }

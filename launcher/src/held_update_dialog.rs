@@ -77,6 +77,11 @@ impl Launcher {
         }
     }
 
+    /// Whether a game keeps the instance's question from showing.
+    pub(super) fn held_waits_for_game(&self, id: &str) -> bool {
+        self.game_state_of(Some(id)) != SelectedGameState::Idle || self.starting_client.is_some()
+    }
+
     /// Opens the question of the instance `id` again, on its mods as they are now.
     pub(crate) fn ask_held(&mut self, id: String) {
         self.held.open = Some(id);
@@ -217,8 +222,7 @@ impl Launcher {
         let failed = again.as_ref().and_then(|again| again.failed.clone());
         let asks = (matches!(w.state, State::Ask(_)) || again.is_some()) && self.page == Page::Play;
         let busy = self.held.busy.is_some();
-        let elsewhere = self.selected_game_busy()
-            || self.starting_client.is_some()
+        let elsewhere = self.held_waits_for_game(&w.id)
             || self.pending_consent.is_some()
             || self.pending_build_import.is_some()
             || self.welcoming()
@@ -247,6 +251,7 @@ impl Launcher {
                 held_update::headline(check)
             }
         };
+        let retry = failed.is_none() && check.is_some_and(|c| c.mods.retry());
         let changed = again.is_some() && failed.is_none();
         let worlds = check.map_or(&[][..], |c| &c.worlds);
         // Staying is the way that loses nothing: the main choice whenever a mod is left out.
@@ -353,6 +358,15 @@ impl Launcher {
                             cx.notify();
                         })),
                 )
+                .children(retry.then(|| {
+                    let id = w.id.clone();
+                    button("held-update-retry", tr("Try again"), Kind::Secondary, &t)
+                        .track_focus(&self.held.without_focus)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.ask_held(id.clone());
+                            cx.notify();
+                        }))
+                }))
                 .children(failed.as_ref().map(|failed| {
                     let label = held_update::go_on_without(failed);
                     button("held-update-without", label, Kind::Secondary, &t)
@@ -376,7 +390,7 @@ impl Launcher {
                 .absolute()
                 .inset_0()
                 .occlude()
-                .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                .capture_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
                     match ev.keystroke.key.as_str() {
                         "escape" if this.held.busy.is_none() => this.stay_held(),
                         "tab" => {
@@ -385,7 +399,9 @@ impl Launcher {
                             let failed = this
                                 .held_now()
                                 .and_then(|w| this.held_again(w)?.failed.as_ref());
-                            stops.extend(failed.map(|_| &this.held.without_focus));
+                            if retry || failed.is_some() {
+                                stops.push(&this.held.without_focus);
+                            }
                             let at = stops.iter().position(|stop| stop.is_focused(window));
                             let next = match (at, ev.keystroke.modifiers.shift) {
                                 (None, _) => 0,
@@ -451,13 +467,16 @@ impl Launcher {
         };
         let line = format!("{} {why}", trf("Staying on {build}.", &[("build", &on)]));
         let action = (w.is_some() && self.held.busy.is_none()).then(|| {
-            button(
+            let update = button(
                 "held-update-open",
                 trf("Update to {build}…", &[("build", &to)]),
                 Kind::Secondary,
                 &t,
-            )
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            );
+            if self.held_waits_for_game(&id) {
+                return disabled(update);
+            }
+            update.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.ask_held(id.clone());
                 cx.notify();
             }))
@@ -511,6 +530,7 @@ impl Launcher {
             ..Fitting::default()
         };
         let unfit = |id: &str, name: &str, why: String| Unfit {
+            retry: false,
             id: id.into(),
             name: name.into(),
             version: "1.0.0".into(),
