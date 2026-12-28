@@ -25,6 +25,16 @@ fn makes_room(has_home: bool, drawing: Option<Duration>) -> bool {
     has_home && drawing.is_none_or(|waited| waited >= START_WATCHED)
 }
 
+/// Whether `home` is one of the folders in `running`, by whatever link each is named.
+fn same_folder<'a>(
+    home: &std::path::Path,
+    running: impl IntoIterator<Item = &'a std::path::Path>,
+) -> bool {
+    let real = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_owned());
+    let home = real(home);
+    running.into_iter().any(|other| real(other) == home)
+}
+
 impl Launcher {
     /// Whether any game runs, in front or behind.
     pub(crate) fn game_running(&self) -> bool {
@@ -74,9 +84,10 @@ impl Launcher {
         let Some(client) = &self.client else {
             return true;
         };
-        if self.client_run.is_none() || !client.go_behind() {
+        if self.client_run.is_none() || !client.go_behind(&self.tx) {
             return false;
         }
+        self.behind_lines += 1;
         if let (Some(running), Some(run)) = (self.client.take(), self.client_run.take()) {
             self.play_spawned = None;
             self.clients_behind.push(GameBehind {
@@ -89,6 +100,27 @@ impl Launcher {
             });
         }
         true
+    }
+
+    /// Whether a running game plays in `home`, through another instance linked to the same folder:
+    /// two would write the same saves.
+    pub(crate) fn plays_in(&self, home: &std::path::Path) -> bool {
+        let running = (self
+            .client
+            .is_some()
+            .then_some(self.client_home.as_deref())
+            .flatten())
+        .into_iter()
+        .chain(self.clients_behind.iter().filter_map(|g| g.home.as_deref()));
+        same_folder(home, running)
+    }
+
+    /// Lets go of the session files of a start that failed or a game that ended. A game behind may
+    /// not have read its own yet; those go when no game would take them any more.
+    pub(crate) fn discard_unread_sessions(&self) {
+        if self.clients_behind.is_empty() {
+            account::discard_unread_sessions();
+        }
     }
 
     /// Home's Stop: the selected instance's game, in front or behind.
@@ -173,9 +205,12 @@ impl Launcher {
         self.reload_instances();
     }
 
-    /// The registry update a start stopped, once no game reads the mods folders.
+    /// The registry update a start stopped, once no game reads the mods folders or is about to.
     pub(crate) fn update_registry_after_exit(&mut self) {
-        if !self.game_running() && std::mem::take(&mut self.registry_after_exit) {
+        if !self.game_running()
+            && self.starting_client.is_none()
+            && std::mem::take(&mut self.registry_after_exit)
+        {
             self.mods_auto_update();
         }
     }
@@ -197,5 +232,17 @@ mod tests {
             !makes_room(false, None),
             "a modpack's Stop is only on the button"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn two_links_to_one_folder_are_one_game_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let [world, other, link] = ["world", "other", "link"].map(|name| dir.path().join(name));
+        std::fs::create_dir(&world).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        std::os::unix::fs::symlink(&world, &link).unwrap();
+        assert!(same_folder(&link, [world.as_path()]));
+        assert!(!same_folder(&other, [world.as_path()]));
     }
 }

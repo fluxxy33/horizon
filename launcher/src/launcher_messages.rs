@@ -265,7 +265,7 @@ impl Launcher {
                         // A start that does not happen leaves no session file behind.
                         Err(e) => {
                             self.client_error = Some(e);
-                            account::discard_unread_sessions();
+                            self.discard_unread_sessions();
                         }
                     }
                     self.client_error = account::with_unsaved(self.client_error.take());
@@ -658,6 +658,8 @@ impl Launcher {
                 }
                 // Old versions log their session; it never reaches the window.
                 Msg::Line(_, line) if line.contains("Session ID is") => {}
+                // Of a game now behind: the log is already the next one's.
+                Msg::Line(Job::Client, _) if self.behind_lines > 0 => {}
                 Msg::Line(job, line) => {
                     if job == Job::Client && line.starts_with(perf::GAME_FIRST_FRAME) {
                         if let Some(pressed) = self.play_pressed.take() {
@@ -679,6 +681,7 @@ impl Launcher {
                         );
                     }
                 }
+                Msg::BehindLinesEnd => self.behind_lines = self.behind_lines.saturating_sub(1),
                 Msg::BehindExit(game, result) => self.game_behind_ended(game, result.err(), cx),
                 Msg::Exit(job, result) => {
                     // A preparation (or a build) ended: the disk may have changed under the pages.
@@ -770,7 +773,7 @@ impl Launcher {
                             });
                             let native_crash = status.is_some_and(backend::native_crash_exit);
                             // Any session file the game didn't read (it crashed first).
-                            account::discard_unread_sessions();
+                            self.discard_unread_sessions();
                             let before_frame = self.play_spawned.take().is_some();
                             // The registry update this start stopped, now that no game reads
                             // the mods folders.

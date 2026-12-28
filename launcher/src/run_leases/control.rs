@@ -1,6 +1,7 @@
 //! GUI process-group control and startup lifetime registration.
-use crate::backend::{self, Running, Told};
+use crate::backend::{self, Msg, Running, Told};
 use std::io::Write;
+use std::sync::mpsc::Sender;
 
 impl Running {
     pub fn send(&mut self, line: &str) {
@@ -19,12 +20,15 @@ impl Running {
         child.try_wait().ok()??.code()
     }
     /// Another game takes the window: from now on this one's lines are dropped and its end is a
-    /// `Msg::BehindExit`. False when its `Msg::Exit` was already sent.
-    pub fn go_behind(&self) -> bool {
+    /// `Msg::BehindExit`. Those already sent end with the `Msg::BehindLinesEnd` this puts on its
+    /// channel. False when its `Msg::Exit` was already sent.
+    pub fn go_behind(&self, tx: &Sender<Msg>) -> bool {
         let mut told = self.told.lock().unwrap_or_else(|e| e.into_inner());
         let runs = *told != Told::Ended;
         if runs {
             *told = Told::Behind;
+            // Under the lock its lines and its end are sent under, so between them.
+            let _ = tx.send(Msg::BehindLinesEnd);
         }
         runs
     }

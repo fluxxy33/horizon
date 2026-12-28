@@ -530,6 +530,8 @@ struct Launcher {
     client: Option<Running>,
     /// The games running behind it (`games_behind.rs`).
     clients_behind: Vec<games_behind::GameBehind>,
+    /// How many of them still have lines in the channel (`Msg::BehindLinesEnd`).
+    behind_lines: u32,
     client_error: Option<String>,
     /// When the running client started, to tell its crash report from older ones.
     client_started: Option<std::time::SystemTime>,

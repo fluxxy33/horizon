@@ -241,8 +241,8 @@ mod tests {
         }
     }
 
-    /// Two games at once: the one put behind prints nothing more in the window and its end names
-    /// it, while the one in front ends as a lone game does.
+    /// Two games at once: the one put behind prints nothing more in the window, what it had
+    /// printed is told apart, and its end names it, while the one in front ends as a lone game does.
     #[cfg(unix)]
     #[test]
     fn a_game_behind_ends_under_its_own_name_and_in_silence() {
@@ -255,16 +255,20 @@ mod tests {
             spawn(Job::Client, cmd, tx.clone()).unwrap()
         };
         let (mut first, mut second) = (waits("first"), waits("second"));
-        assert!(first.go_behind());
+        // A line the window has not read yet when the other game starts.
+        let _ = tx.send(Msg::Line(Job::Client, "early".to_owned()));
+        assert!(first.go_behind(&tx));
         first.send("go");
+        assert!(matches!(rx.recv(), Ok(Msg::Line(Job::Client, line)) if line == "early"));
+        assert!(matches!(rx.recv(), Ok(Msg::BehindLinesEnd)));
         match rx.recv_timeout(Duration::from_secs(30)).unwrap() {
             Msg::BehindExit(game, Ok(())) => assert_eq!(game, first.id()),
-            _ => panic!("the first message is the end of the game behind"),
+            _ => panic!("nothing more of the game behind but its end"),
         }
         second.send("go");
         let seen = until_exit(&rx);
         assert!(matches!(&seen[0], Msg::Line(Job::Client, line) if line == "second"));
-        assert!(!second.go_behind(), "its end was already told");
+        assert!(!second.go_behind(&tx), "its end was already told");
     }
 
     /// Closing the window while a start creates its process sets the Stop at once, then waits

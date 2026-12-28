@@ -1,4 +1,5 @@
 {
+  "A running game uses the same folder. Close it before you play this instance.": "正在运行的游戏使用同一个文件夹。请先关闭它，再启动此实例。",
   "This update needs to try native mods. Update from the launcher window so you can recover if startup fails.": "此次更新需要试用原生模组。请在启动器窗口中更新，以便在启动失败时恢复。",
   "Go back to {build}": "回到 {build}",
   "Start without the tried mods": "停用尝试过的模组后启动",

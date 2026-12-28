@@ -614,7 +614,14 @@ impl Launcher {
     /// (downloaded the first time, their lines in the log), then `drain` starts the game when
     /// the command arrives.
     pub(crate) fn start_java(&mut self, instance: instances::Instance, server: Option<String>) {
-        if self.pending_build_import.is_some() || !self.put_game_behind() {
+        if self.pending_build_import.is_some() {
+            return;
+        }
+        if self.plays_in(&instance.home) {
+            self.client_error = Some(folder_in_use());
+            return;
+        }
+        if !self.put_game_behind() {
             return;
         }
         self.client_error = None;
@@ -802,7 +809,6 @@ impl Launcher {
         if self.pending_build_import.is_some()
             || self.play_blocked_by_migration()
             || !self.version_still_installed(&tag)
-            || !self.put_game_behind()
         {
             self.starting_pack = None;
             self.joining = None;
@@ -810,18 +816,28 @@ impl Launcher {
             return;
         }
         // The folder this start reads, a pack's carried mods among it: never one being ported.
-        let work = self.starting_pack.clone().or_else(|| {
-            self.instances
-                .list
-                .iter()
-                .find(|i| Some(&i.id) == instance_id.as_ref())
-                .map(|i| i.work.clone())
-        });
-        if let Some(why) = work.as_deref().and_then(|w| self.pack_folder_busy(w)) {
-            self.client_error = Some(tr(why).into());
+        let instance = (self.instances.list.iter()).find(|i| Some(&i.id) == instance_id.as_ref());
+        let work = (self.starting_pack.clone()).or_else(|| instance.map(|i| i.work.clone()));
+        let refused = match work.as_deref().and_then(|w| self.pack_folder_busy(w)) {
+            Some(why) => Some(tr(why).into()),
+            None => instance
+                .is_some_and(|i| self.plays_in(&i.home))
+                .then(folder_in_use),
+        };
+        if let Some(why) = refused {
+            self.client_error = Some(why);
             self.starting_pack = None;
             self.joining = None;
             self.quick_play = None;
+            return;
+        }
+        // Last: a refused start leaves the running game in front.
+        if !self.put_game_behind() {
+            // It just ended, and its end is read before this start is tried again. One without an
+            // instance can't go behind: that start is dropped.
+            if self.client_run.is_some() {
+                self.play_when_prepared = instance_id.map(|id| (tag, id));
+            }
             return;
         }
         self.starting_work = work;
@@ -1385,6 +1401,10 @@ fn take_next_install(
 enum QueuedPlay {
     Start(String, String),
     MissingFiles(String),
+}
+
+fn folder_in_use() -> String {
+    tr("A running game uses the same folder. Close it before you play this instance.").into()
 }
 
 /// Keep the request while another start or an install owns the files it needs.
