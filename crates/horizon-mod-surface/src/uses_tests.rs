@@ -1747,6 +1747,7 @@ fn a_variant_of_an_api_enum_builds_no_api_struct_of_its_name() {
         "fn g(p: Payload, s: &Settings) { if let Payload::Settings(t) = p {} }",
         "fn g(p: Payload, s: &Settings) { let q = mod_api::Payload::Settings; }",
         "fn g(s: &Settings) -> Payload { Payload::Settings { height: 1 } }",
+        "fn g(s: &Settings) -> mod_api::Payload { mod_api::Payload::Settings { height: 1 } }",
         // Imported by name, whatever else a macro of the mod's may define.
         "use mod_api::{Payload, Settings};\nuse Dir::*;\nenum Dir { Up }\nmacro_rules! m { () => {} }\nfn g(s: &Settings) -> Payload { drop(vec![Up]); Payload::Settings { height: 1 } }",
     ] {
@@ -1758,6 +1759,14 @@ fn a_variant_of_an_api_enum_builds_no_api_struct_of_its_name() {
         "fn g(s: &Settings) { let s = Other::Settings { height: 1 }; }",
         "macro_rules! m { () => {} }\nfn g(s: &Settings) { let s = Payload::Settings { height: 1 }; }",
         "use mod_api as Payload;\nfn g(s: &Settings) { let s = Payload::Settings { height: 1 }; }",
+        // Through a module of any kind, the enum may be another.
+        "fn g(s: &Settings) { let s = nested::Payload::Settings { height: 1 }; }",
+        "fn g(s: &Settings) { let s = ::Payload::Settings { height: 1 }; }",
+        // Under an import by name: a glob that may bring macros, a name that may normalise to the
+        // enum's (the Kelvin sign is a `K`), and a module a macro makes.
+        "use mod_api::{Payload, Settings};\nuse ::Dir::*;\nenum Dir { Up }\nfn g(s: &Settings) { drop(vec![1]); Payload::Settings { height: 1 }; }",
+        "use mod_api::{Payload, Settings};\nfn \u{212a}() {}\nfn g(s: &Settings) { Payload::Settings { height: 1 }; }",
+        "use mod_api::{Payload, Settings};\nmacro_rules! m { () => { mod Payload { pub struct Other; } } }\nfn g(s: &Settings) { m!(); Payload::Settings { height: 1 }; }",
         "extern crate dep as Payload;\nfn g(s: &Settings) { let s = Payload::Settings { height: 1 }; }",
     ] {
         assert_eq!(built(source), Some(Built::Full), "{source}");
