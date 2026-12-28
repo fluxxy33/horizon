@@ -126,13 +126,21 @@ fn layout(
 }
 /// The page, without the advice under who can join when a small window has no room for it above
 /// the footer: the buttons and the players matter more, and Troubleshooting has the advice too.
+/// Then with as many of the notice's lines as fit.
 fn page(atlas: &HudAtlas, size: (f32, f32), view: &FriendsView) -> Page {
-    let (page, fits) = page_with(atlas, size, view, &view.status);
-    if fits || view.status.is_empty() {
-        page
-    } else {
-        page_with(atlas, size, view, "").0
+    let (mut page, mut fits) = page_with(atlas, size, view, &view.status, usize::MAX);
+    let mut lines = (view.notice.as_ref()).map_or(0, |n| wrap(n, width(size.0), atlas).len());
+    if !fits {
+        (page, fits) = page_with(atlas, size, view, "", lines);
     }
+    while !fits && lines > 0 {
+        lines -= 1;
+        (page, fits) = page_with(atlas, size, view, "", lines);
+    }
+    page
+}
+fn width(w: f32) -> f32 {
+    (w - 12.0).min(310.0)
 }
 /// The page, and whether it fits above the footer.
 fn page_with(
@@ -140,8 +148,9 @@ fn page_with(
     (w, h): (f32, f32),
     view: &FriendsView,
     status: &str,
+    notice_lines: usize,
 ) -> (Page, bool) {
-    let width = (w - 12.0).min(310.0);
+    let width = width(w);
     let cx = (w / 2.0).floor();
     let left = (cx - width / 2.0).floor();
     // HeaderAndFooterLayout's footer.
@@ -173,7 +182,10 @@ fn page_with(
             add(&mut page.lines, status, grey(), &mut y);
         }
         if let Some(notice) = &view.notice {
-            add(&mut page.lines, notice, WHITE, &mut y);
+            for line in wrap(notice, width, atlas).into_iter().take(notice_lines) {
+                page.lines.push((line, WHITE, y));
+                y += 10.0;
+            }
         }
         y += 2.0;
         if let Some(code) = &view.code {
@@ -485,12 +497,14 @@ mod tests {
         };
         for size in [(320.0, 240.0), (427.0, 240.0), (640.0, 360.0)] {
             for guests in [0, 1, 2, 7, 40] {
-                for status in ["", &"what to do about it ".repeat(12)] {
+                let long = "what to do about it ".repeat(12);
+                for (status, notice) in [("", None), (&long, None), (&long, Some(&long))] {
                     let view = FriendsView {
                         shown: true,
                         sharing: true,
                         code: Some(["0B33K"; 16].join("-")),
                         status: status.to_owned(),
+                        notice: notice.cloned(),
                         guests: (0..guests).map(|i| format!("Player{i}")).collect(),
                         ..FriendsView::default()
                     };
