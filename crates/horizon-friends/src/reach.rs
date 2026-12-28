@@ -246,12 +246,15 @@ impl Reach {
         out
     }
 
-    /// The LAN address a port forward should point at.
+    /// The LAN address a port forward should point at. None with several private networks (a VPN's
+    /// adapter among them): which one the router is on is unknown, and naming the wrong one sends
+    /// the forward nowhere.
     pub fn lan_ip(&self) -> Option<Ipv4Addr> {
-        self.local.iter().find_map(|ip| match ip {
+        let mut private = self.local.iter().filter_map(|ip| match ip {
             IpAddr::V4(v4) if v4.is_private() => Some(*v4),
             _ => None,
-        })
+        });
+        private.next().filter(|_| private.next().is_none())
     }
 
     /// What the host reads under the code.
@@ -416,6 +419,15 @@ mod tests {
             "198.51.100.1:40123".parse().unwrap(),
         ));
         assert_eq!(r.verdict(), Verdict::LocalOnly { cgnat: true });
+    }
+
+    #[test]
+    fn a_forward_names_this_computer_only_when_one_address_can_be_meant() {
+        let one = reach(Some("203.0.113.7"), &["192.168.1.20", "100.101.1.2"]);
+        assert_eq!(one.lan_ip(), Some(Ipv4Addr::new(192, 168, 1, 20)));
+        // A VPN's private network first: the router is on the other.
+        let two = reach(Some("203.0.113.7"), &["10.8.0.2", "192.168.1.20"]);
+        assert_eq!(two.lan_ip(), None);
     }
 
     #[test]
