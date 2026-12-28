@@ -250,7 +250,7 @@ impl Game<'_> {
             .chain(self.item_frames.iter().map(|f| boxed(f.bounds())))
             .chain(self.paintings.iter().map(|p| boxed(p.bounds())))
             .chain(self.crystals.iter().map(super::dragon::Crystal::bounds))
-            .chain(self.hook.iter().map(super::fishing::Hook::bounds))
+            .chain(self.hook_here(&self.hook).map(super::fishing::Hook::bounds))
             .any(|b| b.intersects(area))
     }
 }

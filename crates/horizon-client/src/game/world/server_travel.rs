@@ -197,10 +197,9 @@ macro_rules! server_ctx {
 
 /// The vehicle `id` leaves the level it is in, at the point its rider
 /// arrives. It keeps its entity id, so the ride is never broken.
-/// A guest leaving for another level leaves its fishing hook behind in the
-/// old one, where vanilla's hook stays until its distance check ends it. A
-/// guest's hook lives on the guest here, so it ends now: it must not act on
-/// the blocks of the level the guest arrives in.
+/// A guest leaving for another level leaves its fishing hook in the old one, where vanilla's stays
+/// until its distance check ends it (`Game::tick_fishing`). Only two trips end it here: the credits'
+/// respawn, whose player is a new one, and one between regions, whose games hold one level each.
 fn drop_hook(host: &mut LanHost, conn: u32) {
     if let Some(play) = host.play.get_mut(&conn) {
         play.hook.discard();
@@ -1311,13 +1310,14 @@ impl Game<'_> {
         if target != self.dim && self.hand_portal_trip(conn, target, plan, credits_respawn) {
             return;
         }
+        let regions = self.regions_active();
         let Some(host) = self.lan.as_mut() else {
             return;
         };
         let Some(i) = host.hub.guests.iter().position(|g| g.conn == conn) else {
             return;
         };
-        if target != self.dim {
+        if target != self.dim && (credits_respawn || regions) {
             drop_hook(host, conn);
         }
         let g = &host.hub.guests[i];
@@ -2347,10 +2347,11 @@ impl Game<'_> {
             if host.hub.guests[i].bed.is_some() {
                 self.wake_guest(i, true, true);
             }
+            let regions = self.regions_active();
             let Some(host) = self.lan.as_mut() else {
                 return;
             };
-            if t.dim != source {
+            if t.dim != source && regions {
                 drop_hook(host, t.conn);
             }
             if let Err(e) = self.enter_level(t.dim) {

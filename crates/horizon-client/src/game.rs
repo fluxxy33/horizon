@@ -3565,8 +3565,8 @@ impl Game<'_> {
             .chain(guest_fire)
             .collect();
         let mut trigger_hooks: Vec<(Aabb, bool)> = self
-            .hook
-            .iter()
+            .hook_here(&self.hook)
+            .into_iter()
             .map(|h| (h.bounds(), h.applies_block_effects()))
             .collect();
         trigger_hooks.extend(guest_hooks);

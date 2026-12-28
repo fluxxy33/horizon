@@ -1677,6 +1677,14 @@ impl Game<'_> {
         Some(parked.streaming.lod_source())
     }
 
+    /// Whether `dim`'s level is open, in place or parked, with `chunk` loaded.
+    pub(super) fn chunk_loaded_in(&self, dim: Dim, chunk: (i32, i32)) -> bool {
+        if dim == self.dim {
+            return self.world.chunks.contains_key(&chunk);
+        }
+        (self.levels.parked.get(&dim)).is_some_and(|p| p.world.chunks.contains_key(&chunk))
+    }
+
     /// The save of `dim`'s level, open in place or parked.
     pub(super) fn save_in(&self, dim: Dim) -> Option<Arc<SaveDir>> {
         if dim == self.dim {

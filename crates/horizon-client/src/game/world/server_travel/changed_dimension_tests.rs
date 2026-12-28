@@ -1,10 +1,10 @@
 //! `player_changed_dimension` is heard on every logical server: the integrated server that runs
 //! single player and the LAN world opened from it, and a dedicated server (arismoko/horizon#3250).
-//! All three tests are daily resource tests registered in `daily-horizon-client.txt`.
+//! The tests are daily resource tests registered in `daily-horizon-client.txt`.
 use super::Dim;
 use crate::game::{
-    Game, execution_role::ExecutionRole, lan::LanSettings, lan_actions::GuestCommand,
-    native_entity_refs::tests::with_game_role,
+    Game, ItemStack, execution_role::ExecutionRole, fishing::Hook, lan::LanSettings,
+    lan_actions::GuestCommand, native_entity_refs::tests::with_game_role,
 };
 use horizon_client::{
     chunk::Chunk,
@@ -220,6 +220,75 @@ fn a_command_teleport_into_the_nether_is_heard_once_on_every_server() {
             );
             finish_trip(game, Dim::Nether);
             assert_eq!(*heard.lock().unwrap(), overworld_to_nether(), "{role:?}");
+        });
+    }
+}
+
+/// `FishingHook.shouldStopFishing` asks for a rod in hand within 32 blocks, not for the owner's
+/// level: a bobber stays where it was cast, on a pressure plate for one, while its owner is in the
+/// Nether, who can still reel it in from there (horizon-rust/horizon#30440).
+#[test]
+#[ignore = "daily"]
+fn a_bobber_stays_in_its_level_while_its_owner_is_in_another() {
+    let rod = ItemStack::new("minecraft:fishing_rod", 1);
+    let cast_and_leave = |game: &mut Game<'_>, role| {
+        game.build_registries();
+        let stone = game.pack.assets.registry.default_state("minecraft:stone");
+        game.world.set(2, 63, 2, stone.unwrap()).unwrap();
+        game.tickets.add_portal((0, 0));
+        game.update_chunk_tickets();
+        game.as_guest(CONN, |g| {
+            g.offhand = Some(rod.clone());
+            let at = Vec3::new(2.5, 64.0, 2.5);
+            g.install_fishing_hook(Hook::remote(900, at, [0, 0, 0, 900]));
+        })
+        .unwrap();
+        run_as_player(
+            game,
+            role,
+            "execute in minecraft:the_nether run tp @s 0 64 0",
+        );
+        finish_trip(game, Dim::Nether);
+        for _ in 0..5 {
+            game.as_guest_in_own_level(CONN, |g| g.tick_fishing())
+                .unwrap();
+        }
+    };
+    // The boxes that press blocks in a level.
+    let pressing = |game: &mut Game<'_>, dim| {
+        let home = game.dim;
+        game.enter_level(dim).unwrap();
+        let hooks = game.lan_level_guests().2;
+        game.enter_level(home).unwrap();
+        hooks.into_iter().map(|(b, _)| b.min_position().y).collect()
+    };
+    for role in SERVERS {
+        with_server(role, |game| {
+            cast_and_leave(game, role);
+            let none: Vec<f64> = Vec::new();
+            // Still on the Overworld's stone: the Nether has none here to rest on.
+            let on_stone: Vec<f64> = pressing(game, Dim::Overworld);
+            assert!(
+                matches!(on_stone[..], [y] if (y - 64.0).abs() < 0.01),
+                "{role:?}: {on_stone:?}"
+            );
+            assert_eq!(pressing(game, Dim::Nether), none, "{role:?}");
+
+            // Reeled in from the Nether.
+            game.as_guest_in_own_level(CONN, |g| assert!(g.use_fishing_rod(&rod)))
+                .unwrap();
+            assert_eq!(pressing(game, Dim::Overworld), none, "{role:?}");
+        });
+        with_server(role, |game| {
+            cast_and_leave(game, role);
+            // Gone once the rod is put away.
+            game.as_guest_in_own_level(CONN, |g| {
+                g.offhand = None;
+                g.tick_fishing();
+            })
+            .unwrap();
+            let left: Vec<f64> = pressing(game, Dim::Overworld);
+            assert!(left.is_empty(), "{role:?}: {left:?}");
         });
     }
 }

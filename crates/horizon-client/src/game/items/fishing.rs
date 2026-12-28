@@ -644,7 +644,11 @@ impl Game<'_> {
         };
         let at = [p.position.x, p.position.y, p.position.z];
         if self.hook.is_some() {
-            let damage = self.retrieve_hook(stack);
+            // shortcut: a fish caught from another level leaves its orb in the hook's level, not
+            // the owner's; hand the orb over if anyone fishes that way.
+            let damage = self
+                .in_hook_level(|game| game.retrieve_hook(stack))
+                .unwrap_or(0);
             // FishingRodItem.hurtAndBreak(..., hand.asEquipmentSlot()): the
             // rod in the acting hand breaks, not necessarily the main hand.
             self.damage_held_in_slot(damage, self.acting_hand_slot());
@@ -837,6 +841,10 @@ impl Game<'_> {
         };
         let owner = p.position;
         let mut damage = 0;
+        // shouldStopFishing: an owner back from far away in another level catches nothing.
+        if hook.position.distance_squared(owner) > 1024.0 {
+            return 0;
+        }
         if let State::Hooked(id) = hook.state {
             // pullEntity: 0.1 of the way to the owner.
             let d = Vec3::new(
@@ -1198,8 +1206,58 @@ impl Game<'_> {
             force: false,
         });
     }
+    /// The hook in `slot` when it is in the level in place. A hook stays in the level it was cast
+    /// in when its owner leaves for another.
+    pub(in crate::game) fn hook_here<'a>(
+        &self,
+        slot: &'a horizon_client::join_seq::ResidentSlot<Hook>,
+    ) -> Option<&'a Hook> {
+        slot.as_ref().filter(|_| {
+            slot.resident_location()
+                .is_none_or(|at| at.owner.dimension == self.dim.key())
+        })
+    }
+    /// Run `f` with the level the player's hook is in in place. The hook is gone, and `f` does not
+    /// run, once nothing holds its chunk.
+    fn in_hook_level<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
+        if self.hook_here(&self.hook).is_some() {
+            return Some(f(self));
+        }
+        let hook = self.hook.as_ref()?;
+        let chunk = (
+            (hook.position.x.floor() as i32) >> 4,
+            (hook.position.z.floor() as i32) >> 4,
+        );
+        let dim = self
+            .resident_target_dimension(super::commands::Target::Hook(hook.id))
+            .filter(|&dim| self.chunk_loaded_in(dim, chunk));
+        let Some(dim) = dim else {
+            self.hook.discard();
+            return None;
+        };
+        self.in_guest_level(dim.id().into(), |game, _| Some(f(game)))
+    }
     /// `FishingHook.tick`.
     pub(super) fn tick_fishing(&mut self) {
+        if self.hook.is_none() {
+            return;
+        }
+        let away = self.hook_here(&self.hook).is_none();
+        self.in_hook_level(|game| {
+            // Its own level ticks it, where that level ticks entities.
+            let ticks = !away
+                || game.hook.as_ref().is_some_and(|h| {
+                    game.entity_ticking_area()(
+                        h.position.x.floor() as i32,
+                        h.position.z.floor() as i32,
+                    )
+                });
+            if ticks {
+                game.tick_fishing_here();
+            }
+        });
+    }
+    fn tick_fishing_here(&mut self) {
         let Some(hook) = self.hook.extract() else {
             return;
         };
@@ -1217,11 +1275,8 @@ impl Game<'_> {
     fn tick_fishing_extracted(&mut self, mut h: Hook) -> Option<Hook> {
         h.needs_sync = false;
         let owner = self.player.as_ref().map(|p| p.position)?;
-        // shouldStopFishing: a rod in either hand, within 32 blocks.
-        let d2 = (h.position.x - owner.x).powi(2)
-            + (h.position.y - owner.y).powi(2)
-            + (h.position.z - owner.z).powi(2);
-        if !self.holds_rod() || d2 > 1024.0 {
+        // shouldStopFishing: a rod in either hand, within 32 blocks, whichever level it is in.
+        if !self.holds_rod() || h.position.distance_squared(owner) > 1024.0 {
             return None;
         }
         h.tick_count += 1;
@@ -1880,26 +1935,26 @@ impl Game<'_> {
         ))
     }
     /// The cast hooks of the level in place and who cast each: the player in
-    /// place, then the guests here. A guest displaced by a nested swap holds
+    /// place, then the guests, wherever they are. A guest displaced by a nested swap holds
     /// someone else's hook for the moment, so theirs is left out.
     pub(in crate::game) fn fishing_hooks_here(
         &self,
     ) -> impl Iterator<Item = (&Hook, super::commands::Target)> {
         use super::commands::Target;
-        let own = self.hook.iter().map(|hook| (hook, Target::Player));
+        let own = self
+            .hook_here(&self.hook)
+            .map(|hook| (hook, Target::Player));
         let guests = self.lan.iter().flat_map(|host| {
             host.hub
                 .guests
                 .iter()
                 .filter(|g| {
-                    host.hub.here(g)
-                        && self.lan_acting != Some(g.conn)
-                        && !self.lan_guest_swaps.contains(&g.conn)
+                    self.lan_acting != Some(g.conn) && !self.lan_guest_swaps.contains(&g.conn)
                 })
-                .filter_map(|g| Some((host.play.get(&g.conn)?.hook.as_ref()?, g.conn)))
+                .filter_map(|g| Some((self.hook_here(&host.play.get(&g.conn)?.hook)?, g.conn)))
                 .map(|(hook, conn)| (hook, Target::Guest(conn)))
         });
-        own.chain(guests)
+        own.into_iter().chain(guests)
     }
     /// The cast hook with an entity id, and who cast it.
     pub(in crate::game) fn fishing_hook_by_id(
@@ -2285,13 +2340,13 @@ impl Hook {
 }
 
 impl Game<'_> {
-    /// The hooks guests track: each player's in the level.
+    /// The hooks guests track: each one in the level, wherever its owner is.
     pub(super) fn lan_hook_states(&self, out: &mut States) {
         let Some(host) = self.lan.as_ref() else {
             return;
         };
-        for g in host.hub.guests.iter().filter(|g| host.hub.here(g)) {
-            if let Some(h) = host.play.get(&g.conn).and_then(|p| p.hook.as_ref()) {
+        for g in &host.hub.guests {
+            if let Some(h) = (host.play.get(&g.conn)).and_then(|p| self.hook_here(&p.hook)) {
                 h.track(g.entity_id, out);
             }
         }
