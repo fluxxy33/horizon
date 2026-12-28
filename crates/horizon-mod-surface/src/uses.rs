@@ -46,6 +46,11 @@
 //! `crate::`, `super::` or another module, and an enum defined in another file or inside a
 //! function, still count as the API struct's; so does any literal inside a macro body.
 //!
+//! A variant of an API enum builds no API struct either (`DatapackValue::Text(id)` is no
+//! `Text`), in a file the variant rule above could judge or that imports the enum by name from the
+//! API, where the API gives the enum's name to nothing but enums with that variant and the mod
+//! binds it to nothing else.
+//!
 //! The parser does not expand macros, so what it cannot see is counted as doubt, never as
 //! fitting, because a refusal is safe and a wrong "fits" is not:
 //! - a macro body's tokens are read as they stand: an API struct name in one followed by `{` or
@@ -935,8 +940,20 @@ fn mod_facts<'t>(files: &[FileFacts<'t>], api_prefixes: &BTreeSet<String>) -> Mo
             let api = facts.roots.contains(first);
             if *name == "*" {
                 // A glob of one of the mod's own modules is like `crate::module::*`: what that
-                // module binds is read in its own file.
+                // module binds is read in its own file. One of the file's own enum brings variants,
+                // never a macro.
+                let own_enum = path.len() == 2
+                    && file.syntax.top_enums.iter().any(|(e, _)| *e == first)
+                    && !file.syntax.inline_modules
+                    && file
+                        .syntax
+                        .bound
+                        .iter()
+                        .filter(|name| **name == first)
+                        .count()
+                        == 1;
                 facts.rebound_all |= !api
+                    && !own_enum
                     && !matches!(first, "crate" | "self" | "super")
                     && !facts.modules.contains(first);
                 continue;
@@ -1659,6 +1676,43 @@ impl<'a, 's, 't> Resolver<'a, 's, 't> {
             )
     }
 
+    /// Whether `path`, written in file `index`, is a variant of an API enum
+    /// (`DatapackValue::Text(…)`), which builds no API struct of the variant's name: every API
+    /// item of the owner's name is an enum with that variant, and nothing in the mod gives the
+    /// name to anything else.
+    fn api_variant(&self, index: usize, path: &[&'t str]) -> bool {
+        let [.., owner, variant] = path else {
+            return false;
+        };
+        let Some(ids) = self.index.by_name.get(owner) else {
+            return false;
+        };
+        // A file's own `use mod_api::…::Owner;` settles the name where macros or globs may bind
+        // others.
+        let imported = path.len() == 2
+            && !self.opaque[index]
+            && self.files[index].imports.iter().any(|(from, local)| {
+                local == owner && from.last() == Some(owner) && self.module.roots.contains(from[0])
+            });
+        (self.variant_files[index] || imported)
+            && !ids.is_empty()
+            && ids.iter().all(|id| {
+                self.index.types.get(id).is_some_and(|t| {
+                    t.contract.kind == TypeKind::Enum
+                        && t.variants
+                            .iter()
+                            .any(|v| v.id.rsplit('.').next() == Some(*variant))
+                })
+            })
+            && !self.module.aliases.contains_key(owner)
+            && !self.module.rebound.contains(owner)
+            && self.files.iter().all(|file| {
+                !file.syntax.bound.contains(owner)
+                    && !file.macro_types.contains(owner)
+                    && !file.type_aliases.iter().any(|(alias, _, _)| alias == owner)
+            })
+    }
+
     /// Whether an unqualified `name` in file `index` is a variant of that file's own enum that
     /// the file imports by the single leaf `use self::Kind::Settings;` (or `as` another name):
     /// that `use` is the only one that names it, the variant is the file's own
@@ -1920,7 +1974,7 @@ impl<'s, 't> Walk<'_, '_, 's, 't> {
                     [name] if !build.rooted => resolver.imported_variant(index, name),
                     path => resolver.own_variant(index, path, build.rooted),
                 };
-            if variant {
+            if variant || resolver.api_variant(index, &build.path) {
                 continue;
             }
             resolver.lookup(name);
