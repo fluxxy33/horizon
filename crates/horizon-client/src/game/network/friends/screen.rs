@@ -650,7 +650,7 @@ mod tests {
         };
         for size in [(320.0, 240.0), (427.0, 240.0), (640.0, 360.0)] {
             for guests in [0, 1, 2, 7, 40] {
-                let long = "what to do about it ".repeat(12);
+                let long = "what to do about it ".repeat(40);
                 for (status, notice) in [("", None), (&long, None), (&long, Some(&long))] {
                     let view = FriendsView {
                         shown: true,
