@@ -72,6 +72,13 @@ fn env_flag(name: &str, default: bool) -> bool {
     std::env::var(name).map_or(default, |v| v != "0")
 }
 
+/// Whether a world with `guest_commands` and a mode it may `force` needs new settings for friends
+/// with or without `commands`. As the world options screen has them: guests with commands choose
+/// their mode, and the others have the world's.
+fn lan_settings_change(guest_commands: bool, force: bool, commands: bool) -> bool {
+    guest_commands != commands || force == commands
+}
+
 /// What the screen says under who can join: what to do when friends on the
 /// internet can't, and how the relay is doing.
 fn advice(host: &Host) -> String {
@@ -161,8 +168,7 @@ impl Game<'_> {
         let apply = move |g: &mut Game<'_>| {
             let commands = setup.guest_commands();
             let now = g.server_options();
-            // As the world options screen has them: guests with commands choose their mode.
-            if now.guest_commands != commands || now.force == commands {
+            if lan_settings_change(now.guest_commands, now.force, commands) {
                 g.lan_apply_settings(commands, !commands);
             }
             if now.default_mode != setup.mode {
@@ -558,5 +564,17 @@ impl Game<'_> {
             }
             _ => Err("friends host|stop|status".into()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Open to LAN before sharing, without commands but with a mode for each guest to choose.
+    #[test]
+    fn an_open_world_that_forces_no_mode_gets_new_settings() {
+        assert!(super::lan_settings_change(false, false, false));
+        assert!(!super::lan_settings_change(false, true, false));
+        assert!(super::lan_settings_change(true, true, true));
+        assert!(!super::lan_settings_change(true, false, true));
     }
 }
