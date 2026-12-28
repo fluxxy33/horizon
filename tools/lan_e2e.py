@@ -14507,18 +14507,10 @@ CHECK_FNS['death-credit'] = check_death_credit
 def set_legacy_rules(game, on):
     """The PvP page's "1.8 combat in worlds you host" switch, as a player flips it."""
     game('options', page='pvp')
-    # The switch sits at the end of the page: wheel down over the list until it stops moving, so the row is
-    # whole inside the list (a click on a row half under the list's edge lands outside it, as in vanilla).
-    switch = None
-    for _ in range(60):
-        ui = game.raw('ui')
-        found = next((w for w in ui['widgets']
-                      if w.get('label', '').startswith('1.8 combat in worlds you host')), None)
-        if found and switch and found['bounds'] == switch['bounds']:
-            break
-        switch = found
-        width, height = ui['gui_size']
-        game.raw('scroll-at', f'{width / 2:.1f}', f'{height / 2:.1f}', -3)
+    game('click', id='field-0')
+    game('type', text='1.8 combat in worlds you host')
+    switch = next((w for w in game.raw('ui')['widgets']
+                   if w.get('label', '').startswith('1.8 combat in worlds you host')), None)
     assert switch, 'the PvP page has no "1.8 combat in worlds you host" switch'
     if switch['label'].endswith('On') != on:
         game('click', id=switch['id'])
