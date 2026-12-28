@@ -217,7 +217,7 @@ impl Launcher {
         let failed = again.as_ref().and_then(|again| again.failed.clone());
         let asks = (matches!(w.state, State::Ask(_)) || again.is_some()) && self.page == Page::Play;
         let busy = self.held.busy.is_some();
-        let elsewhere = self.client.is_some()
+        let elsewhere = self.game_running()
             || self.starting_client.is_some()
             || self.pending_consent.is_some()
             || self.pending_build_import.is_some()

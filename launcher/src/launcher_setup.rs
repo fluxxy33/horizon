@@ -284,6 +284,7 @@ impl Launcher {
             prepare_error: None,
             prepare_fix: None,
             client: None,
+            clients_behind: Vec::new(),
             client_error: cli::steam_error(),
             client_started: None,
             client_home: None,
@@ -768,7 +769,7 @@ impl Launcher {
             package_managed: backend::package_managed_launcher(),
             ready: matches!(self.self_update, SelfUpdate::Ready(_)),
             activity: Activity {
-                game: self.client.is_some() || self.starting_client.is_some(),
+                game: self.game_running() || self.starting_client.is_some(),
                 preparing: self.preparing,
                 installing: self.installing.is_some() || !self.removing.is_empty(),
             },

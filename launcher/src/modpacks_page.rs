@@ -215,7 +215,7 @@ impl Launcher {
                 return;
             }
         };
-        if !self.can_start(&tag) {
+        if self.game_running() || !self.can_start(&tag) {
             return;
         }
         self.starting_pack = Some(work);

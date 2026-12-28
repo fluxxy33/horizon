@@ -571,7 +571,7 @@ impl Launcher {
             }
         };
         if instance.java.is_some() {
-            // Mojang's game: no Horizon version or preparation, only no game already running.
+            // Mojang's game: no Horizon version or preparation, only no game in its way.
             // It joins a server; a friend's code and opening a world are Horizon's.
             self.joining = None;
             let server = self
@@ -579,7 +579,7 @@ impl Launcher {
                 .take()
                 .filter(|(flag, _)| *flag == "--server")
                 .map(|(_, ip)| ip);
-            if self.client.is_some() || self.starting_client.is_some() {
+            if self.selected_game_busy() {
                 return;
             }
             self.starting_pack = None;
@@ -600,7 +600,7 @@ impl Launcher {
             return;
         }
         if !self.can_start(&tag) {
-            if !self.preparing && self.client.is_none() && self.starting_client.is_none() {
+            if !self.preparing && !self.selected_game_busy() {
                 self.client_error =
                     Some(tr("This version needs to be prepared before it can play.").into());
             }
@@ -614,7 +614,7 @@ impl Launcher {
     /// (downloaded the first time, their lines in the log), then `drain` starts the game when
     /// the command arrives.
     pub(crate) fn start_java(&mut self, instance: instances::Instance, server: Option<String>) {
-        if self.pending_build_import.is_some() {
+        if self.pending_build_import.is_some() || !self.put_game_behind() {
             return;
         }
         self.client_error = None;
@@ -693,22 +693,24 @@ impl Launcher {
 
     /// How the running or starting game relates to the currently selected instance.
     pub(crate) fn selected_game_state(&self) -> SelectedGameState<'_> {
-        selected_game_state(
-            self.selected_instance().map(|i| i.id.as_str()),
-            self.client.is_some(),
-            self.client_run.as_ref(),
-            self.starting_client.is_some(),
-            self.starting_instance.as_deref(),
-        )
+        self.game_state_of(self.selected_instance().map(|i| i.id.as_str()))
+    }
+
+    /// Whether a running or starting game keeps the selected instance from starting.
+    pub(crate) fn selected_game_busy(&self) -> bool {
+        self.selected_game_state() != SelectedGameState::Idle
     }
 
     /// Whether `tag` can start now ([`starts_now`]): prepared, no preparation under way, no game
-    /// running or starting.
+    /// in the selected instance's way.
     pub(crate) fn can_start(&self, tag: &str) -> bool {
-        let running = self.client.is_some() || self.starting_client.is_some();
         self.settings.instance_versions_migrated
             && self.pending_build_import.is_none()
-            && starts_now(backend::is_prepared(tag), self.preparing, running)
+            && starts_now(
+                backend::is_prepared(tag),
+                self.preparing,
+                self.selected_game_busy(),
+            )
     }
 
     /// Whether the selected instance's version can start now, from a shortcut (a server's Join,
@@ -727,8 +729,8 @@ impl Launcher {
         }
         let start_busy = self.preparing
             || self.pre_launch_stoppable()
-            || self.starting_client.is_some()
-            || self.client.is_some();
+            || (self.play_when_prepared.as_ref())
+                .is_some_and(|(_, id)| self.game_state_of(Some(id)) != SelectedGameState::Idle);
         let install_overlaps = |tag: &str| {
             let base = backend::prepared_in(tag);
             self.installing
@@ -764,13 +766,13 @@ impl Launcher {
     }
 
     /// Whether a server's Join starts the selected instance now: a Java instance too, as Play
-    /// would (no game running or starting).
+    /// would (no game in its way).
     pub(crate) fn can_join_selected(&self) -> bool {
         if self.pending_build_import.is_some() {
             return false;
         }
         match self.selected_instance() {
-            Some(i) if i.java.is_some() => self.client.is_none() && self.starting_client.is_none(),
+            Some(i) if i.java.is_some() => !self.selected_game_busy(),
             _ => self.can_start_selected(),
         }
     }
@@ -786,7 +788,7 @@ impl Launcher {
         true
     }
 
-    /// Stops the running game process on user request.
+    /// Stops the game in front on user request.
     pub(crate) fn stop_client(&mut self) {
         if let Some(client) = &self.client {
             self.client_stop_pressed = true;
@@ -800,6 +802,7 @@ impl Launcher {
         if self.pending_build_import.is_some()
             || self.play_blocked_by_migration()
             || !self.version_still_installed(&tag)
+            || !self.put_game_behind()
         {
             self.starting_pack = None;
             self.joining = None;

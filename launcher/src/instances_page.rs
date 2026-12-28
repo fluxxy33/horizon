@@ -1072,7 +1072,7 @@ impl Launcher {
             "Delete…"
         };
         let delete = button("instance-delete", label, Kind::Ghost, &t);
-        if self.client.is_some() || self.starting_client.is_some() {
+        if self.game_running() || self.starting_client.is_some() {
             return Some(disabled(delete));
         }
         let id = instance.id.clone();
@@ -1139,7 +1139,7 @@ impl Launcher {
     }
 
     pub(super) fn delete_instance(&mut self, id: &str) {
-        if self.client.is_some() || self.starting_client.is_some() {
+        if self.game_running() || self.starting_client.is_some() {
             return;
         }
         let name = self

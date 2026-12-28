@@ -30,6 +30,7 @@ mod export_page;
 mod frame;
 mod game_tools;
 mod gamepad;
+mod games_behind;
 mod gamescope;
 mod github_mods_page;
 mod glass_account;
@@ -527,6 +528,8 @@ struct Launcher {
     /// What `prepare_error`'s notice offers, when something can be done about it.
     prepare_fix: Option<PrepareFix>,
     client: Option<Running>,
+    /// The games running behind it (`games_behind.rs`).
+    clients_behind: Vec<games_behind::GameBehind>,
     client_error: Option<String>,
     /// When the running client started, to tell its crash report from older ones.
     client_started: Option<std::time::SystemTime>,

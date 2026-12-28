@@ -1,5 +1,5 @@
 //! GUI process-group control and startup lifetime registration.
-use crate::backend::{self, Running};
+use crate::backend::{self, Running, Told};
 use std::io::Write;
 
 impl Running {
@@ -8,6 +8,25 @@ impl Running {
             let _ = writeln!(stdin, "{line}");
             let _ = stdin.flush();
         }
+    }
+    /// The process id, which names the game in `Msg::BehindExit`.
+    pub fn id(&self) -> u32 {
+        self.child.lock().unwrap_or_else(|e| e.into_inner()).id()
+    }
+    /// How it exited, once it has.
+    pub fn exit_code(&self) -> Option<i32> {
+        let mut child = self.child.lock().unwrap_or_else(|e| e.into_inner());
+        child.try_wait().ok()??.code()
+    }
+    /// Another game takes the window: from now on this one's lines are dropped and its end is a
+    /// `Msg::BehindExit`. False when its `Msg::Exit` was already sent.
+    pub fn go_behind(&self) -> bool {
+        let mut told = self.told.lock().unwrap_or_else(|e| e.into_inner());
+        let runs = *told != Told::Ended;
+        if runs {
+            *told = Told::Behind;
+        }
+        runs
     }
     pub fn kill(&self) {
         let mut child = self.child.lock().unwrap_or_else(|e| e.into_inner());

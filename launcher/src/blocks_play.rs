@@ -519,7 +519,7 @@ impl Launcher {
     fn api_notice(&self, cx: &mut Context<Self>) -> Option<Div> {
         use backend::api_fallback::{self, Notice};
         let t = self.theme;
-        if self.client.is_some() || self.starting_client.is_some() {
+        if self.game_running() || self.starting_client.is_some() {
             return None;
         }
         let instance = self.selected_instance();
