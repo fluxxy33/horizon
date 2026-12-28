@@ -51,20 +51,22 @@ fn generous() -> Config {
 }
 
 fn start(relay: Option<&str>, path: PathMode) -> Host {
-    Host::start(HostConfig {
-        lan: echo_server(),
-        protocol: PROTOCOL,
-        game: "26.3".into(),
-        relay: relay.map(str::to_owned),
-        path,
-        port: 0,
-        reach: reach::Options {
-            map_port: false,
-            stun: Vec::new(),
-            loopback: true,
+    Host::start_with_java(
+        HostConfig {
+            lan: echo_server(),
+            protocol: PROTOCOL,
+            game: "26.3".into(),
+            relay: relay.map(str::to_owned),
+            path,
+            port: 0,
+            reach: reach::Options {
+                map_port: false,
+                stun: Vec::new(),
+                loopback: true,
+            },
         },
         java_id,
-    })
+    )
     .unwrap()
 }
 
@@ -569,6 +571,10 @@ fn a_new_code_ends_the_old_one_and_keeps_the_guests() {
     let host = start(None, PathMode::DirectOnly);
     let (old, _) = invite_of(&host, false);
     let playing = join(&old, None, PathMode::DirectOnly).unwrap();
+    // In: a guest still on the way as the code changes is refused.
+    wait_event(&host, |e| {
+        matches!(e, HostEvent::Connected { .. }).then_some(())
+    });
     host.renew().unwrap();
     let (new, _) = invite_of(&host, false);
     assert_ne!(old, new);

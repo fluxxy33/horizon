@@ -254,26 +254,28 @@ impl Reach {
         let own = |f: fn(IpAddr) -> bool| self.local.iter().copied().find(|ip| f(*ip)).map(direct);
         let vpn = || own(|ip| shared(ip) && !matches!(ip, IpAddr::V4(v4) if v4.is_private()));
         let lan = || self.local.first().copied().map(direct);
+        let typed = || vpn().or_else(|| self.public_ip.map(direct)).or_else(lan);
         match self.verdict() {
-            Verdict::Mapped(_) => self.mapped_endpoint(),
+            Verdict::Mapped(_) => self.mapped_endpoint().or_else(typed),
             Verdict::Public => self
                 .public_ip
                 .filter(|p| self.local.contains(p))
                 .map(direct)
                 .or_else(|| own(public_ipv6)),
             Verdict::LocalOnly { cgnat: true } => vpn().or_else(lan),
-            Verdict::LocalOnly { cgnat: false } => {
-                vpn().or_else(|| self.public_ip.map(direct)).or_else(lan)
-            }
+            Verdict::LocalOnly { cgnat: false } => typed(),
         }
     }
 
-    /// The LAN address a port forward should point at.
+    /// The LAN address a port forward should point at. None with several private networks (a VPN's
+    /// adapter among them): which one the router is on is unknown, and naming the wrong one sends
+    /// the forward nowhere.
     pub fn lan_ip(&self) -> Option<Ipv4Addr> {
-        self.local.iter().find_map(|ip| match ip {
+        let mut private = self.local.iter().filter_map(|ip| match ip {
             IpAddr::V4(v4) if v4.is_private() => Some(*v4),
             _ => None,
-        })
+        });
+        private.next().filter(|_| private.next().is_none())
     }
 
     /// What the host reads under the code.
@@ -441,6 +443,15 @@ mod tests {
     }
 
     #[test]
+    fn a_forward_names_this_computer_only_when_one_address_can_be_meant() {
+        let one = reach(Some("203.0.113.7"), &["192.168.1.20", "100.101.1.2"]);
+        assert_eq!(one.lan_ip(), Some(Ipv4Addr::new(192, 168, 1, 20)));
+        // A VPN's private network first: the router is on the other.
+        let two = reach(Some("203.0.113.7"), &["10.8.0.2", "192.168.1.20"]);
+        assert_eq!(two.lan_ip(), None);
+    }
+
+    #[test]
     fn shared_ranges() {
         assert!(shared("100.72.51.8".parse().unwrap()));
         assert!(shared("10.1.2.3".parse().unwrap()));
@@ -530,5 +541,12 @@ mod tests {
         assert_eq!(at(&public).as_deref(), Some("203.0.113.7:25580"));
         let six = reach(None, &["192.168.1.20", "2a01:db0::5"]);
         assert_eq!(at(&six).as_deref(), Some("[2a01:db0::5]:25580"));
+        // The router opened the port without its address, and STUN didn't answer: the LAN's.
+        let mut mapped = reach(None, &["192.168.1.20"]);
+        mapped.mapping = Some(crate::portmap::Mapping::granted(
+            crate::portmap::Method::NatPmp,
+            "0.0.0.0:40123".parse().unwrap(),
+        ));
+        assert_eq!(at(&mapped).as_deref(), Some("192.168.1.20:25580"));
     }
 }

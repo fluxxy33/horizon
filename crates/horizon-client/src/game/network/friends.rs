@@ -19,8 +19,8 @@ use std::time::{Duration, Instant};
 #[path = "friends/screen.rs"]
 mod screen;
 
-use screen::{self as friends_screen, Action, FriendsView, Guest, Reachable};
-pub use screen::{Setup, TITLE, title};
+use screen::{self as friends_screen, Action, FriendsView};
+pub use screen::{FriendsView as View, Setup, TITLE, title};
 
 pub(super) struct Sharing {
     host: Host,
@@ -33,8 +33,21 @@ pub(super) struct Sharing {
     copied: Option<(Action, Instant)>,
     /// The next code goes to the clipboard: it was asked for on the screen.
     copy_next: bool,
+    /// The relay may still add its short code to the code.
+    relay: bool,
     /// Sessions carried directly and through the relay so far.
     paths: (u32, u32),
+}
+
+impl Sharing {
+    /// Whether the code is the one to send: it opens the world, and the relay's answer is in it.
+    fn settled(&self) -> bool {
+        let state = self.host.state();
+        self.code.is_some()
+            && self.code == state.invite
+            && (state.short.is_some()
+                || (!self.host.relay_only() && (!self.relay || state.relay_problem.is_some())))
+    }
 }
 
 pub const HELP: &[&str] = &[
@@ -69,74 +82,95 @@ fn java_id(packet: &[u8]) -> Option<String> {
 
 /// What the screen says under who can join: what to do when friends on the
 /// internet can't, and how the relay is doing.
-fn friends_detail(state: &HostState, reachable: Reachable) -> String {
+fn advice(host: &Host) -> String {
+    let state = host.state();
+    let port = state.port.to_string();
+    let say =
+        |key: &str, english: &str, arg: &str| lang::get_or(key, english).replacen("%s", arg, 1);
     let mut parts = Vec::new();
-    match (&state.verdict, reachable) {
-        (_, Reachable::Finding | Reachable::Anywhere) => {}
-        (Some(reach::Verdict::LocalOnly { cgnat: true }), _) => parts.push(lang::get_or(
+    match &state.verdict {
+        // It has no code before the relay's, and no port to open.
+        _ if host.relay_only() => {}
+        Some(reach::Verdict::Public) => parts.push(say(
+            "horizon.friends.firewall",
+            "If a friend can't join, check that your firewall lets TCP port %s through.",
+            &port,
+        )),
+        None | Some(reach::Verdict::Mapped(_)) => {}
+        _ if state.short.is_some() => {}
+        Some(reach::Verdict::LocalOnly { cgnat: true }) => parts.push(say(
             "horizon.friends.shared_address",
             "Your provider or a second router shares your address, so opening a port isn't enough. Use Tailscale, ZeroTier or a relay.",
+            "",
         )),
-        _ => {
-            parts.push(
-                lang::get_or(
-                    "horizon.friends.open_port",
-                    "For friends on the internet: turn on UPnP on your router, or forward TCP port %s to this computer.",
-                )
-                .replacen("%s", &state.port.to_string(), 1),
-            );
-            if let Some(ip) = state.lan_ip {
-                parts.push(
-                    lang::get_or(
-                        "horizon.friends.computer_address",
-                        "This computer's address: %s.",
-                    )
-                    .replacen("%s", &ip.to_string(), 1),
-                );
+        Some(reach::Verdict::LocalOnly { cgnat: false }) => {
+            parts.push(say(
+                "horizon.friends.open_port",
+                "For friends on the internet: turn on UPnP on your router, or forward TCP port %s to this computer.",
+                &port,
+            ));
+            if let Some(ip) = host.lan_ip() {
+                parts.push(say(
+                    "horizon.friends.computer_address",
+                    "This computer's address: %s.",
+                    &ip.to_string(),
+                ));
             }
         }
     }
     if let Some(short) = &state.short {
-        parts.push(
-            lang::get_or("horizon.friends.short_code", "Short code for the relay: %s").replacen(
-                "%s",
-                &short.to_string(),
-                1,
-            ),
-        );
+        parts.push(say(
+            "horizon.friends.short_code",
+            "Short code for the relay: %s",
+            &short.to_string(),
+        ));
     }
-    parts.extend(state.relay_problem.clone());
+    parts.extend(state.relay_problem);
     parts.join(" ")
 }
 
+/// `horizon-ctl friends status`: the same in English, with the addresses.
+fn summary(state: &HostState) -> String {
+    let mut summary = state.summary.clone();
+    if let Some(short) = &state.short {
+        summary.push_str(&format!(" Short code for the relay: {short}."));
+    }
+    if let Some(problem) = &state.relay_problem {
+        summary.push(' ');
+        summary.push_str(problem);
+    }
+    summary
+}
+
 impl Game<'_> {
-    /// The pause menu's Friends button: the settings start as the world has them.
+    /// The pause menu's Friends button.
     pub(super) fn open_friends(&mut self) {
-        let state = match &self.integrated {
-            Some(server) => server.call(|g| g.server_options()),
-            None => Some(self.server_options()),
-        };
-        self.friends_setup = state.map_or_else(Setup::default, |s| Setup {
-            mode: s.default_mode,
-            hardcore: s.hardcore,
-            commands: s.guest_commands,
-            cheats: s.cheats,
-        });
+        self.friends_drawn = None;
+        self.read_friends_setup();
         self.set_screen(super::Screen::Friends);
     }
 
-    /// The screen's Start Sharing: with its settings, and the code copied once it is ready.
-    fn friends_share(&mut self) -> Result<()> {
-        let setup = self.friends_setup;
-        let commands = setup.guest_commands();
-        self.friends_start_with(commands)?;
-        if let Some(sharing) = self.friends.as_mut() {
-            sharing.copy_next = true;
-        }
-        self.friends_on_server(move |g| {
+    /// The screen's settings start as the world has them.
+    fn read_friends_setup(&mut self) {
+        let options = match &self.integrated {
+            Some(server) => server.call(|g| g.server_options()),
+            None => Some(self.server_options()),
+        };
+        self.friends_setup = options.map(|o| Setup {
+            mode: o.default_mode,
+            hardcore: o.hardcore,
+            commands: o.guest_commands,
+            cheats: o.cheats,
+        });
+    }
+
+    /// Give the open world the screen's settings; false when it doesn't answer.
+    fn apply_friends_setup(&mut self, setup: Setup) -> bool {
+        let apply = move |g: &mut Game<'_>| {
+            let commands = setup.guest_commands();
             let now = g.server_options();
-            // Open to LAN already, with a setting that changed here.
-            if now.guest_commands != commands {
+            // As the world options screen has them: guests with commands choose their mode.
+            if now.guest_commands != commands || now.force == commands {
                 g.lan_apply_settings(commands, !commands);
             }
             if now.default_mode != setup.mode {
@@ -145,38 +179,49 @@ impl Game<'_> {
                 // Without cheats it is forced on the host too, but it is for friends.
                 g.set_owner_mode(now.personal_mode);
             }
-        });
-        Ok(())
+        };
+        match &self.integrated {
+            Some(server) => server.call(apply).is_some(),
+            None => {
+                apply(self);
+                true
+            }
+        }
     }
 
-    /// Run `f` where the world is: on its server thread, or here.
-    fn friends_on_server(&mut self, f: impl FnOnce(&mut Game<'_>) + Send + 'static) {
+    /// Whether the world's server checks its players' accounts: an offline one takes any name, and
+    /// doesn't encrypt the official game's connection.
+    fn friends_accounts_checked(&self) -> bool {
+        let checked = |g: &Game<'_>| {
+            let lan = g.lan.as_ref();
+            lan.is_some_and(|lan| lan.hub.lan.shared.config.online.is_some())
+        };
         match &self.integrated {
-            Some(server) => {
-                server.post(f);
-            }
-            None => f(self),
+            Some(server) => server.call(move |g| checked(g)).unwrap_or(false),
+            None => checked(self),
         }
     }
 
     /// Send a friend away, as `/kick` does.
     fn friends_kick(&mut self, id: u128) {
-        self.friends_on_server(move |g| {
-            if let Some(lan) = g.lan.as_mut()
-                && let Some(conn) = lan.hub.guests.iter().find(|g| g.uuid == id).map(|g| g.conn)
-            {
-                let reason =
-                    horizon_protocol::text::translatable("multiplayer.disconnect.kicked", &[]);
-                lan.hub.kick(conn, reason);
+        let kick = move |g: &mut Game<'_>| {
+            let reason = horizon_protocol::text::translatable("multiplayer.disconnect.kicked", &[]);
+            g.kick_uuid(id, reason);
+        };
+        match &self.integrated {
+            Some(server) => {
+                server.post(kick);
             }
-        });
+            None => kick(self),
+        }
     }
 
     /// Start sharing the open world, guests without commands.
     pub(super) fn friends_start(&mut self) -> Result<()> {
-        self.friends_start_with(false)
+        self.friends_start_with(None)
     }
-    fn friends_start_with(&mut self, guest_commands: bool) -> Result<()> {
+    /// With the screen's settings, which the world has before anyone can join.
+    fn friends_start_with(&mut self, setup: Option<Setup>) -> Result<()> {
         if self.friends.is_some() {
             return Ok(());
         }
@@ -187,19 +232,31 @@ impl Game<'_> {
         }
         let opened_lan = self.lan_port().is_none();
         if opened_lan {
-            // As the world options screen has them: guests with commands choose their mode.
+            // ShareToLanScreen's defaults, as the world options screen offers them.
             self.lan_open(LanSettings {
                 port: horizon_client::lan::available_port(),
-                guest_commands,
-                force_game_mode: !guest_commands,
+                guest_commands: false,
+                force_game_mode: true,
             })?;
         }
+        if setup.is_some_and(|setup| !self.apply_friends_setup(setup)) {
+            if opened_lan {
+                self.lan_close(true);
+            }
+            return Err(lang::get_or(
+                "horizon.friends.no_answer",
+                "The world isn't answering, so it can't be shared yet. Go back and open this screen again.",
+            )
+            .into());
+        }
         let port = self.lan_port().ok_or("the world isn't open to LAN")?;
-        let host = match Host::start(HostConfig {
+        let relay = horizon_client::net::friends_relay_setting();
+        let has_relay = relay.is_some();
+        let config = HostConfig {
             lan: std::net::SocketAddr::from(([127, 0, 0, 1], port)),
             protocol: PROTOCOL_VERSION,
             game: GAME_VERSION.to_owned(),
-            relay: horizon_client::net::friends_relay_setting(),
+            relay,
             path: PathMode::from_env(),
             port: std::env::var("HORIZON_FRIENDS_PORT")
                 .ok()
@@ -212,8 +269,13 @@ impl Game<'_> {
                 // Both ends on one machine (tests).
                 loopback: env_flag("HORIZON_FRIENDS_LOOPBACK", false),
             },
-            java_id,
-        }) {
+        };
+        let started = if self.friends_accounts_checked() {
+            Host::start_with_java(config, java_id)
+        } else {
+            Host::start(config)
+        };
+        let host = match started {
             Ok(h) => h,
             Err(e) => {
                 if opened_lan {
@@ -230,6 +292,7 @@ impl Game<'_> {
             notice: None,
             copied: None,
             copy_next: false,
+            relay: has_relay,
             paths: (0, 0),
         });
         Ok(())
@@ -265,7 +328,6 @@ impl Game<'_> {
             return;
         };
         let mut announce = false;
-        let mut copy = false;
         let mut stopped = None;
         for event in sharing.host.poll() {
             match event {
@@ -277,8 +339,7 @@ impl Game<'_> {
                         ));
                         sharing.wrong = 0;
                     }
-                    announce = sharing.code.is_none();
-                    copy |= std::mem::take(&mut sharing.copy_next);
+                    announce = sharing.code.is_none() && !sharing.copy_next;
                     sharing.code = Some(code);
                 }
                 HostEvent::WrongCode { count } => {
@@ -296,10 +357,15 @@ impl Game<'_> {
                         "horizon.friends.relay_stopped",
                         "Too many wrong short codes, so the relay is off until you share again. Friends can still join with the full code.",
                     );
+                    sharing.relay = false;
                     sharing.notice = Some(text.clone());
                     stopped = Some(text);
                 }
             }
+        }
+        let copy = sharing.copy_next && sharing.settled();
+        if copy {
+            sharing.copy_next = false;
         }
         if let Some(text) = stopped {
             self.system_message(Text::literal(text));
@@ -319,7 +385,7 @@ impl Game<'_> {
     }
 
     /// Copy the code, or the address for the official game ([`Action::CopyJava`]).
-    fn friends_copy(&mut self, what: Action) {
+    pub(super) fn friends_copy(&mut self, what: Action) {
         let text = self.friends.as_ref().and_then(|s| match what {
             Action::CopyJava => s.host.java_address(),
             _ => s.code.clone(),
@@ -342,17 +408,33 @@ impl Game<'_> {
         horizon_client::widgets::begin_screen(|| {
             horizon_client::widgets::ScreenInfo::new("friends", friends_screen::TITLE)
         });
+        // Only a head with room to be drawn asks for its skin.
+        let heads: Vec<_> =
+            friends_screen::heads(&self.gui.atlas, (batch.width, batch.height), &view)
+                .into_iter()
+                .zip(&view.guest_ids)
+                .map(|(at, id)| (at, self.player_face_skin(*id)))
+                .collect();
         friends_screen::draw(
             batch,
             &self.gui.atlas,
             self.cursor.pixel(),
             &view,
             true,
-            &mut |phase, batch| self.draw_screen_phase(batch, phase),
+            &mut |phase, batch| {
+                if matches!(phase, horizon_client::screen_draw::RenderPhase::Foreground) {
+                    friends_screen::draw_heads(batch, &self.gui.atlas, &heads);
+                }
+                self.draw_screen_phase(batch, phase);
+            },
         );
+        self.friends_drawn = Some(view);
     }
     pub(super) fn friends_screen_click(&mut self) {
-        let view = self.friends_view();
+        // What the player saw as they clicked: a guest who joins since moves the others.
+        let Some(view) = self.friends_drawn.clone() else {
+            return;
+        };
         let Some(action) =
             friends_screen::click(&self.gui.atlas, self.gui_size(), self.cursor.input(), &view)
         else {
@@ -361,15 +443,21 @@ impl Game<'_> {
         self.audio.play_button_click();
         match action {
             Action::Mode => {
-                let mode = &mut self.friends_setup.mode;
-                *mode = (*mode + 1).rem_euclid(4);
+                if let Some(setup) = &mut self.friends_setup {
+                    setup.mode = (setup.mode + 1).rem_euclid(4);
+                }
             }
             Action::Commands => {
-                let setup = &mut self.friends_setup;
-                setup.commands = !setup.commands;
+                if let Some(setup) = &mut self.friends_setup {
+                    setup.commands = !setup.commands;
+                }
             }
             Action::Share => {
-                if let Err(e) = self.friends_share() {
+                let started = self.friends_start_with(self.friends_setup);
+                if let Some(sharing) = self.friends.as_mut() {
+                    sharing.copy_next = true;
+                }
+                if let Err(e) = started {
                     self.system_message(Text::literal(
                         lang::get_or(
                             "horizon.friends.share_failed",
@@ -382,15 +470,21 @@ impl Game<'_> {
             Action::Copy | Action::CopyJava => self.friends_copy(action),
             Action::Renew => {
                 if let Some(sharing) = self.friends.as_mut() {
-                    sharing.copy_next = true;
-                    if let Err(e) = sharing.host.renew() {
-                        sharing.copy_next = false;
-                        log::warn!("Horizon: no new invite code: {e}");
+                    match sharing.host.renew() {
+                        Ok(()) => {
+                            sharing.copy_next = true;
+                            sharing.wrong = 0;
+                            sharing.notice = None;
+                        }
+                        Err(e) => log::warn!("Horizon: no new invite code: {e}"),
                     }
                 }
             }
             Action::Kick(id) => self.friends_kick(id),
-            Action::Stop => self.friends_stop(),
+            Action::Stop => {
+                self.friends_stop();
+                self.read_friends_setup();
+            }
             // The system browser, as the folder buttons open their folders.
             Action::Help => {
                 if let Some(url) = &view.help {
@@ -416,35 +510,37 @@ impl Game<'_> {
             };
         };
         let state = s.host.state();
-        let anywhere = matches!(
+        let reachable = matches!(
             state.verdict,
             Some(reach::Verdict::Mapped(_) | reach::Verdict::Public)
         ) || state.short.is_some();
-        let reachable = match &s.code {
-            None => Reachable::Finding,
-            Some(_) if anywhere => Reachable::Anywhere,
-            Some(_) => Reachable::Network,
-        };
+        // Through the relay only, the code opens nothing before the relay answers.
+        let usable = !s.host.relay_only() || state.short.is_some();
+        let code = s.code.clone().filter(|_| usable);
+        let copied = s
+            .copied
+            .filter(|(_, at)| at.elapsed() < Duration::from_secs(2))
+            .map(|(what, _)| what);
+        let (guest_ids, guests) = self.friends_guests().into_iter().unzip();
         FriendsView {
             shown: true,
             sharing: true,
-            code: s.code.clone(),
+            help: (!reachable && code.is_some()).then(|| reach::HELP_URL.to_owned()),
+            code,
+            status: advice(&s.host),
             reachable,
-            detail: friends_detail(&state, reachable),
-            help: (reachable == Reachable::Network).then(|| reach::HELP_URL.to_owned()),
-            guests: self.friends_guests(),
-            notice: s.notice.clone(),
-            copied: s
-                .copied
-                .filter(|(_, at)| at.elapsed() < Duration::from_secs(2))
-                .map(|(what, _)| what),
-            java: s.host.java_address().is_some(),
+            guests,
+            guest_ids,
             setup: self.friends_setup,
+            notice: s.notice.clone(),
+            copied: copied == Some(Action::Copy),
+            java: s.host.java_address().is_some(),
+            copied_java: copied == Some(Action::CopyJava),
         }
     }
 
     /// The players in the world besides the host, by name.
-    fn friends_guests(&self) -> Vec<Guest> {
+    fn friends_guests(&self) -> Vec<(u128, String)> {
         let mut players: Vec<(u128, String)> = match (&self.lan, &self.remote) {
             (Some(h), _) => {
                 let guests = h.hub.guests.iter();
@@ -459,12 +555,7 @@ impl Game<'_> {
             _ => Vec::new(),
         };
         players.sort_by(|a, b| a.1.cmp(&b.1));
-        let guest = |(id, name)| Guest {
-            id,
-            name,
-            skin: self.player_face_skin(id),
-        };
-        players.into_iter().map(guest).collect()
+        players
     }
 
     /// `horizon-ctl friends ...`.
@@ -491,14 +582,14 @@ impl Game<'_> {
                     "code": view.code,
                     "java": self.friends.as_ref().and_then(|s| s.host.java_address()),
                     "short": state.as_ref().and_then(|s| s.short.as_ref().map(ToString::to_string)),
-                    "summary": state.as_ref().map_or("", |s| s.summary.as_str()),
-                    "reachable": view.reachable == Reachable::Anywhere,
+                    "summary": state.as_ref().map_or_else(String::new, summary),
+                    "reachable": view.reachable,
                     "verdict": state.as_ref().and_then(|s| s.verdict.as_ref().map(|v| format!("{v:?}"))),
                     "direct_port": state.as_ref().map(|s| s.port),
                     "sessions": self.friends.as_ref().map_or(0, |s| s.host.sessions()),
                     "direct": self.friends.as_ref().map_or(0, |s| s.paths.0),
                     "relayed": self.friends.as_ref().map_or(0, |s| s.paths.1),
-                    "guests": view.guests.iter().map(|g| &g.name).collect::<Vec<_>>(),
+                    "guests": view.guests,
                     "lan_port": self.lan_port(),
                 })))
             }
