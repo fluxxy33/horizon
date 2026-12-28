@@ -92,8 +92,6 @@ pub struct HostState {
     /// Why the relay isn't serving, when one is configured.
     pub relay_problem: Option<String>,
     pub port: u16,
-    /// Where a port forwarded by hand should point.
-    pub lan_ip: Option<Ipv4Addr>,
 }
 
 #[derive(Debug)]
@@ -307,6 +305,15 @@ impl Host {
     pub fn poll(&self) -> Vec<HostEvent> {
         self.events.try_iter().collect()
     }
+    /// Where a port forwarded by hand should point, when there is one answer.
+    pub fn lan_ip(&self) -> Option<Ipv4Addr> {
+        let reach = self.shared.reach.lock().unwrap_or_else(|e| e.into_inner());
+        reach.as_ref().and_then(Reach::lan_ip)
+    }
+    /// Friends join through the relay only: there is no direct port to open for them.
+    pub fn relay_only(&self) -> bool {
+        self.shared.config.path == PathMode::RelayOnly
+    }
     /// Guests whose sessions are open (connecting or playing).
     pub fn sessions(&self) -> usize {
         self.shared.sessions.load(Ordering::Relaxed)
@@ -369,7 +376,6 @@ fn share(shared: Arc<Shared>, port: u16) {
             reach.summary()
         };
         s.verdict = Some(reach.verdict());
-        s.lan_ip = reach.lan_ip();
     }
     *shared.invite.lock().unwrap() = Some(invite);
     *shared.reach.lock().unwrap() = Some(reach);

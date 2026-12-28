@@ -78,8 +78,8 @@ reach the host, its **Troubleshooting...** button (beside Done) opens this secti
 
 | What the game found | What the host reads |
 | --- | --- |
-| The router opened the port, this computer has a public address, or a relay gave a short code | Green: "Friends anywhere can join". A public address still needs TCP port 25580 open in the computer's firewall |
-| No router answered | Orange: "Only friends on your network or VPN can join", and to turn on UPnP on the router or forward TCP port 25580 to this computer, with its address. A relay or a VPN such as Tailscale or ZeroTier works too (the code already holds the VPN address) |
+| The router opened the port, this computer has a public address, or a relay gave a short code | Green: "Friends anywhere can join". For a public address, also to let TCP port 25580 through the computer's firewall |
+| No router answered | Orange: "Only friends on your network or VPN can join", and to turn on UPnP on the router or forward TCP port 25580 to this computer, with its address when it has a single private one. A relay or a VPN such as Tailscale or ZeroTier works too (the code already holds the VPN address) |
 | The router is behind another NAT (the router's public side is a private or `100.64/10` address, or STUN sees another address) | Orange: the same, and that opening a port isn't enough (the provider's carrier-grade NAT, CGNAT, or a second router): Tailscale, ZeroTier or a relay |
 
 `horizon-ctl friends status` gives the same in one English sentence, with the address and how the port was opened.

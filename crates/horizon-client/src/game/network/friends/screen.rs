@@ -23,36 +23,23 @@ fn tr(key: &str, english: &str) -> String {
 pub fn title() -> String {
     tr("horizon.friends.title", TITLE)
 }
-/// Who can reach the host.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Reachable {
-    /// Still finding out: there is no code yet.
-    #[default]
-    Finding,
-    Anywhere,
-    /// Only the host's network and VPNs.
-    Network,
-}
-/// A player in the world besides the host.
-#[derive(Clone, Debug)]
-pub struct Guest {
-    pub name: String,
-    /// The skin's texture in the atlas.
-    pub skin: String,
-}
 /// What the screen shows (game/network/friends.rs fills it).
 #[derive(Clone, Debug, Default)]
 pub struct FriendsView {
     /// A singleplayer world (not a server): sharing is offered.
     pub shown: bool,
     pub sharing: bool,
+    /// None: still finding out how friends can reach the host.
     pub code: Option<String>,
-    pub reachable: Reachable,
-    /// What to do when friends on the internet can't join, and what the relay says.
-    pub detail: String,
+    /// Under who can join: what to do when friends on the internet can't, and
+    /// how the relay is doing.
+    pub status: String,
+    /// Friends on the internet can reach the host.
+    pub reachable: bool,
     /// Where the troubleshooting is, when they can't.
     pub help: Option<String>,
-    pub guests: Vec<Guest>,
+    /// The players in the world besides the host.
+    pub guests: Vec<String>,
     pub notice: Option<String>,
     /// The code was just copied.
     pub copied: bool,
@@ -73,27 +60,19 @@ fn grey() -> u32 {
     rgba(160, 160, 160, 255)
 }
 const WHITE: u32 = u32::MAX;
-/// The state line and its colour: `ChatFormatting.GREEN`, `GOLD` and grey.
-fn state(reachable: Reachable) -> (String, u32) {
-    match reachable {
-        Reachable::Finding => (
-            tr(
-                "horizon.friends.finding_route",
-                "Finding how friends can reach you…",
-            ),
-            grey(),
-        ),
-        Reachable::Anywhere => (
-            tr("horizon.friends.anywhere", "Friends anywhere can join"),
-            rgba(85, 255, 85, 255),
-        ),
-        Reachable::Network => (
-            tr(
-                "horizon.friends.network_only",
-                "Only friends on your network or VPN can join",
-            ),
-            rgba(255, 170, 0, 255),
-        ),
+/// Who can join, and its colour: `ChatFormatting.GREEN`, `GOLD` and grey.
+fn state(view: &FriendsView) -> (String, u32) {
+    if view.code.is_none() {
+        let finding = "Finding how friends can reach you…";
+        (tr("horizon.friends.finding_route", finding), grey())
+    } else if view.reachable {
+        let anywhere = "Friends anywhere can join";
+        let green = rgba(85, 255, 85, 255);
+        (tr("horizon.friends.anywhere", anywhere), green)
+    } else {
+        let network = "Only friends on your network or VPN can join";
+        let gold = rgba(255, 170, 0, 255);
+        (tr("horizon.friends.network_only", network), gold)
     }
 }
 fn hint() -> String {
@@ -112,13 +91,11 @@ struct Button {
     active: bool,
 }
 
-/// A player's head, 8 pixels as in the tab list, and name.
+/// A player's name, with room before it for their head (8 pixels, as in the tab list).
 struct Row {
     x: f32,
     y: f32,
     name: String,
-    /// None: the count of the players there is no room for.
-    skin: Option<String>,
 }
 const ROW: f32 = 12.0;
 /// The state line's square.
@@ -133,16 +110,44 @@ struct Page {
     /// Around the code.
     frame: Option<[f32; 4]>,
     rows: Vec<Row>,
+    /// The rows that are players; one more counts those there is no room for.
+    listed: usize,
     buttons: Vec<Button>,
 }
 
-fn layout(atlas: &HudAtlas, (w, h): (f32, f32), view: &FriendsView) -> Page {
+/// The centred lines (text, colour, y) and the buttons.
+fn layout(
+    atlas: &HudAtlas,
+    size: (f32, f32),
+    view: &FriendsView,
+) -> (Vec<(String, u32, f32)>, Vec<Button>) {
+    let page = page(atlas, size, view);
+    (page.lines, page.buttons)
+}
+/// The page, without the advice under who can join when a small window has no room for it above
+/// the footer: the buttons and the players matter more, and Troubleshooting has the advice too.
+fn page(atlas: &HudAtlas, size: (f32, f32), view: &FriendsView) -> Page {
+    let (page, fits) = page_with(atlas, size, view, &view.status);
+    if fits || view.status.is_empty() {
+        page
+    } else {
+        page_with(atlas, size, view, "").0
+    }
+}
+/// The page, and whether it fits above the footer.
+fn page_with(
+    atlas: &HudAtlas,
+    (w, h): (f32, f32),
+    view: &FriendsView,
+    status: &str,
+) -> (Page, bool) {
     let width = (w - 12.0).min(310.0);
     let cx = (w / 2.0).floor();
     let left = (cx - width / 2.0).floor();
     // HeaderAndFooterLayout's footer.
     let bottom = h - 33.0;
     let mut page = Page::default();
+    let mut fits = true;
     let mut y = 32.0;
     let add = |lines: &mut Vec<(String, u32, f32)>, text: &str, color: u32, y: &mut f32| {
         for line in wrap(text, width, atlas) {
@@ -151,13 +156,21 @@ fn layout(atlas: &HudAtlas, (w, h): (f32, f32), view: &FriendsView) -> Page {
         }
     };
     if view.sharing {
-        let (text, color) = state(view.reachable);
-        let half = HudBatch::text_width(atlas, &text) / 2.0;
-        page.dot = Some(((cx - half).floor() - DOT - 4.0, y + 1.0, color));
-        page.lines.push((text, color, y));
-        y += 12.0;
-        if !view.detail.is_empty() {
-            add(&mut page.lines, &view.detail, grey(), &mut y);
+        let (text, color) = state(view);
+        for (i, line) in wrap(&text, width - 2.0 * (DOT + 4.0), atlas)
+            .into_iter()
+            .enumerate()
+        {
+            if i == 0 {
+                let half = HudBatch::text_width(atlas, &line) / 2.0;
+                page.dot = Some(((cx - half).floor() - DOT - 4.0, y + 1.0, color));
+            }
+            page.lines.push((line, color, y));
+            y += 10.0;
+        }
+        y += 2.0;
+        if !status.is_empty() {
+            add(&mut page.lines, status, grey(), &mut y);
         }
         if let Some(notice) = &view.notice {
             add(&mut page.lines, notice, WHITE, &mut y);
@@ -199,6 +212,7 @@ fn layout(atlas: &HudAtlas, (w, h): (f32, f32), view: &FriendsView) -> Page {
         if view.guests.is_empty() {
             let none = tr("horizon.friends.none_yet", "No friends here yet.");
             add(&mut page.lines, &none, grey(), &mut y);
+            fits = y <= bottom;
             // Where friends paste the code, while it fits above the footer.
             let hint = hint();
             if y + 10.0 * wrap(&hint, width, atlas).len() as f32 <= bottom {
@@ -214,14 +228,7 @@ fn layout(atlas: &HudAtlas, (w, h): (f32, f32), view: &FriendsView) -> Page {
             y += 2.0;
             // Two columns; the last cell counts who has no room above the footer.
             let cells = 2 * ((bottom - y) / ROW).max(0.0) as usize;
-            // A small window shows the players rather than the advice above them.
-            if cells == 0 && !view.detail.is_empty() {
-                let short = FriendsView {
-                    detail: String::new(),
-                    ..view.clone()
-                };
-                return layout(atlas, (w, h), &short);
-            }
+            fits = cells > 0;
             let all = view.guests.len();
             let shown = if all > cells {
                 cells.saturating_sub(1)
@@ -237,17 +244,16 @@ fn layout(atlas: &HudAtlas, (w, h): (f32, f32), view: &FriendsView) -> Page {
                 page.rows.push(Row {
                     x,
                     y,
-                    name: guest.name.clone(),
-                    skin: Some(guest.skin.clone()),
+                    name: guest.clone(),
                 });
             }
+            page.listed = shown;
             if shown < all && cells > 0 {
                 let (x, y) = cell(shown);
                 page.rows.push(Row {
                     x,
                     y,
                     name: format!("+{}", all - shown),
-                    skin: None,
                 });
             }
         }
@@ -293,7 +299,7 @@ fn layout(atlas: &HudAtlas, (w, h): (f32, f32), view: &FriendsView) -> Page {
         action: Action::Done,
         active: true,
     });
-    page
+    (page, fits)
 }
 /// The code's groups packed into lines of at most `width`.
 fn code_lines(atlas: &HudAtlas, code: &str, width: f32) -> Vec<String> {
@@ -330,7 +336,7 @@ pub fn draw(
     let title = Text::literal(title());
     let tw = atlas.font.width_text(&title);
     batch.text_styled(atlas, &title, ((w - tw) / 2.0).floor(), 15.0, WHITE, true);
-    let page = layout(atlas, (w, h), view);
+    let page = page(atlas, (w, h), view);
     if let Some([x, y, w, h]) = page.frame {
         ui::nine_slice(
             batch,
@@ -350,15 +356,9 @@ pub fn draw(
         let lw = HudBatch::text_width(atlas, &line);
         batch.text(atlas, &line, ((w - lw) / 2.0).floor(), y, color, true);
     }
-    let mut faces = Vec::new();
     for row in page.rows {
-        if let Some(skin) = &row.skin {
-            let (x, y) = (row.x as i32, row.y as i32);
-            tab_list::face(&mut faces, skin, x, y, 8, true, false, WHITE);
-        }
         batch.text(atlas, &row.name, row.x + 11.0, row.y, WHITE, true);
     }
-    hud_layout::paint(batch, atlas, &faces);
     for b in page.buttons {
         let hover = b.active && ui::hovered(cursor, b.x, b.y, b.w, 20.0);
         if matches!(b.action, Action::Done) {
@@ -382,6 +382,20 @@ pub fn draw(
     }
     phases(horizon_client::screen_draw::RenderPhase::Foreground, batch);
 }
+/// Where the heads of the first guests go: those with a row.
+pub fn heads(atlas: &HudAtlas, size: (f32, f32), view: &FriendsView) -> Vec<(i32, i32)> {
+    let page = page(atlas, size, view);
+    let listed = page.rows.iter().take(page.listed);
+    listed.map(|r| (r.x as i32, r.y as i32)).collect()
+}
+/// The [`heads`], each with the skin's texture in the atlas.
+pub fn draw_heads(batch: &mut HudBatch, atlas: &HudAtlas, heads: &[((i32, i32), String)]) {
+    let mut faces = Vec::new();
+    for ((x, y), skin) in heads {
+        tab_list::face(&mut faces, skin, *x, *y, 8, true, false, WHITE);
+    }
+    hud_layout::paint(batch, atlas, &faces);
+}
 /// The button under a click, if it is active.
 pub fn click(
     atlas: &HudAtlas,
@@ -390,7 +404,7 @@ pub fn click(
     view: &FriendsView,
 ) -> Option<Action> {
     layout(atlas, size, view)
-        .buttons
+        .1
         .into_iter()
         .find(|b| b.active && ui::hovered(cursor, b.x, b.y, b.w, 20.0))
         .map(|b| b.action)
@@ -415,7 +429,7 @@ mod tests {
             shown: true,
             ..FriendsView::default()
         };
-        let buttons = layout(&atlas, size, &idle).buttons;
+        let buttons = layout(&atlas, size, &idle).1;
         let share = buttons.iter().find(|b| b.action == Action::Share).unwrap();
         assert_eq!(
             click(&atlas, size, (share.x + 1.0, share.y + 1.0), &idle),
@@ -426,17 +440,16 @@ mod tests {
             sharing: true,
             ..FriendsView::default()
         };
-        let buttons = layout(&atlas, size, &sharing).buttons;
+        let buttons = layout(&atlas, size, &sharing).1;
         let copy = buttons.iter().find(|b| b.action == Action::Copy).unwrap();
         assert!(!copy.active, "nothing to copy before the code");
         let with_code = FriendsView {
             code: Some("0B33K-Q405Q-1Z5CV-X6NHY-R12N0-VK8T1-60N00-RA134-952PE-1HA08-910P0-K5M01-ST1NB-JDTB6-K4W1P-0".into()),
-            reachable: Reachable::Network,
-            detail: "For friends on the internet: turn on UPnP on your router, or forward TCP port 25580 to this computer. This computer's address: 10.0.0.2.".into(),
+            status: "For friends on the internet: turn on UPnP on your router, or forward TCP port 25580 to this computer. This computer's address: 10.0.0.2.".into(),
             help: Some("https://example.invalid/help".into()),
             ..sharing
         };
-        let buttons = layout(&atlas, size, &with_code).buttons;
+        let buttons = layout(&atlas, size, &with_code).1;
         for action in [Action::Copy, Action::Stop, Action::Help, Action::Done] {
             let b = buttons.iter().find(|b| b.action == action).unwrap();
             assert_eq!(
@@ -450,47 +463,58 @@ mod tests {
     fn a_server_offers_no_sharing() {
         let atlas = atlas();
         let view = FriendsView::default();
-        let buttons = layout(&atlas, (427.0, 240.0), &view).buttons;
+        let buttons = layout(&atlas, (427.0, 240.0), &view).1;
         let share = buttons.iter().find(|b| b.action == Action::Share).unwrap();
         assert!(!share.active);
     }
 
-    /// From the smallest window up, whatever there is to say: nothing under the footer, and
-    /// each player listed or counted.
+    /// From the smallest window up, whatever there is to say and however long a language says it:
+    /// nothing under the footer or wider than the window, and each player listed or counted.
     #[test]
     fn everybody_is_listed_or_counted_above_the_footer() {
         let atlas = atlas();
+        let long = |key: &str| (key.to_owned(), "a longer translation ".repeat(4));
+        let wordy = || {
+            horizon_client::lang::Language::of(
+                "en_us",
+                [
+                    long("horizon.friends.network_only"),
+                    long("horizon.friends.none_yet"),
+                ],
+            )
+        };
         for size in [(320.0, 240.0), (427.0, 240.0), (640.0, 360.0)] {
             for guests in [0, 1, 2, 7, 40] {
-                for detail in ["", &"what to do about it ".repeat(12)] {
+                for status in ["", &"what to do about it ".repeat(12)] {
                     let view = FriendsView {
                         shown: true,
                         sharing: true,
                         code: Some(["0B33K"; 16].join("-")),
-                        reachable: Reachable::Network,
-                        detail: detail.to_owned(),
-                        guests: (0..guests)
-                            .map(|i| Guest {
-                                name: format!("Player{i}"),
-                                skin: String::new(),
-                            })
-                            .collect(),
+                        status: status.to_owned(),
+                        guests: (0..guests).map(|i| format!("Player{i}")).collect(),
                         ..FriendsView::default()
                     };
-                    let page = layout(&atlas, size, &view);
+                    let plain = page(&atlas, size, &view);
+                    let (wordy, _) =
+                        horizon_client::lang::scoped(wordy(), || page(&atlas, size, &view));
                     let bottom = size.1 - 33.0;
-                    assert!(page.lines.iter().all(|(_, _, y)| y + 8.0 <= bottom));
-                    assert!(page.rows.iter().all(|r| r.y + 8.0 <= bottom));
-                    let listed = page.rows.iter().filter(|r| r.skin.is_some()).count();
-                    let counted: usize = page
-                        .rows
-                        .iter()
-                        .filter(|r| r.skin.is_none())
-                        .map(|r| r.name[1..].parse::<usize>().unwrap())
-                        .sum();
-                    assert_eq!(listed + counted, guests, "{size:?} {detail:?}");
-                    if guests <= 7 && detail.is_empty() {
-                        assert_eq!(counted, 0, "a full world fits: {size:?}");
+                    for page in [&plain, &wordy] {
+                        for (line, _, y) in &page.lines {
+                            assert!(y + 8.0 <= bottom, "{size:?} {guests} {line}");
+                            assert!(HudBatch::text_width(&atlas, line) <= size.0);
+                        }
+                        for b in &page.buttons {
+                            assert!(b.action == Action::Done || b.y + 20.0 <= bottom);
+                        }
+                        assert!(page.rows.iter().all(|r| r.y + 8.0 <= bottom));
+                        let counted: usize = page.rows[page.listed..]
+                            .iter()
+                            .map(|r| r.name[1..].parse::<usize>().unwrap())
+                            .sum();
+                        assert_eq!(page.listed + counted, guests, "{size:?} {status:?}");
+                    }
+                    if guests <= 7 && status.is_empty() {
+                        assert_eq!(plain.listed, guests, "a full world fits: {size:?}");
                     }
                 }
             }
