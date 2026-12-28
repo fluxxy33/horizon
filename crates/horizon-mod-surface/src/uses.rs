@@ -1720,6 +1720,19 @@ impl<'a, 's, 't> Resolver<'a, 's, 't> {
         let Some(ids) = self.index.by_name.get(owner) else {
             return false;
         };
+        // Through a module, the whole path must be one the API gives the enum: another module may
+        // hold a type of its name.
+        let paths = api_paths_of(&path[..path.len() - 1], self.module);
+        let named = |path: &Vec<&str>| {
+            let path = path.join("::");
+            ids.iter().any(|id| {
+                id.split_once(':').is_some_and(|(_, own)| own == path)
+                    || (self.index.public_paths.get(id)).is_some_and(|p| p.contains(&path))
+            })
+        };
+        if !modules.is_empty() && (paths.is_empty() || !paths.iter().all(named)) {
+            return false;
+        }
         // A file's own `use mod_api::…::Owner;` settles the name where macros or globs may bind
         // others.
         let imported = path.len() == 2

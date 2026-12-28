@@ -1741,6 +1741,7 @@ fn a_variant_of_an_api_enum_builds_no_api_struct_of_its_name() {
         surface
             .types
             .push(api_enum("type:Payload", &["Settings", "Pos"]));
+        surface.types.push(api_enum("type:Kind", &["Settings"]));
         entry(&scan_on(surface, source), "type:Settings").built
     };
     for source in [
@@ -1761,11 +1762,12 @@ fn a_variant_of_an_api_enum_builds_no_api_struct_of_its_name() {
         "use mod_api as Payload;\nfn g(s: &Settings) { let s = Payload::Settings { height: 1 }; }",
         // Through a module of any kind, the enum may be another.
         "fn g(s: &Settings) { let s = nested::Payload::Settings { height: 1 }; }",
+        "fn g(s: &Settings) { let s = mod_api::nested::Payload::Settings { height: 1 }; }",
         "fn g(s: &Settings) { let s = ::Payload::Settings { height: 1 }; }",
-        // Under an import by name: a glob that may bring macros, a name that may normalise to the
-        // enum's (the Kelvin sign is a `K`), and a module a macro makes.
+        // Under an import by name: a glob that may bring macros, an enum whose name normalises
+        // to the API's (the Kelvin sign is a `K`), and a module a macro makes.
         "use mod_api::{Payload, Settings};\nuse ::Dir::*;\nenum Dir { Up }\nfn g(s: &Settings) { drop(vec![1]); Payload::Settings { height: 1 }; }",
-        "use mod_api::{Payload, Settings};\nfn \u{212a}() {}\nfn g(s: &Settings) { Payload::Settings { height: 1 }; }",
+        "use mod_api::{Kind, Settings};\nfn g(s: &Settings) { enum \u{212a}ind { Settings { height: i32 } } Kind::Settings { height: 1 }; }",
         "use mod_api::{Payload, Settings};\nmacro_rules! m { () => { mod Payload { pub struct Other; } } }\nfn g(s: &Settings) { m!(); Payload::Settings { height: 1 }; }",
         "extern crate dep as Payload;\nfn g(s: &Settings) { let s = Payload::Settings { height: 1 }; }",
     ] {
