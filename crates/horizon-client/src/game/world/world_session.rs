@@ -134,6 +134,7 @@ impl Game<'_> {
         create: Option<&horizon_client::title::WorldOptions>,
         existing_only: bool,
     ) -> Result<()> {
+        self.require_session_packages()?;
         let saves = std::env::current_dir()?.join("saves");
         if refuses_missing_save(&saves, folder, existing_only) {
             if let Some(title) = self.title.as_mut()
@@ -302,6 +303,8 @@ impl Game<'_> {
             return Ok(());
         }
         self.close_container();
+        // The inventory's 2x2 that waited behind a crafting table.
+        self.return_menu_items();
         if self.remote.is_none() {
             self.award_custom_stat("leave_game", 1);
         }

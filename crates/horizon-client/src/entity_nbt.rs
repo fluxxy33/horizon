@@ -24,8 +24,11 @@ use projectile_fields::{load_projectile_entity_fields, put_projectile_entity_fie
 mod ai_pause;
 pub use ai_pause::write_ai_paused;
 mod mob_death;
+mod record;
 mod refs;
 mod saved_attributes;
+pub use horizon_client_core::entity_data::{CUSTOM_DATA_NAME, EntityData};
+pub use record::{TemplateOrder, write_entity_chunk_into, write_entity_chunk_with_data};
 pub use refs::who_by_uuid;
 pub use saved_attributes::{EFFECTS_WITHOUT_MODIFIERS, mark_effects_without_modifiers};
 
@@ -1225,13 +1228,7 @@ pub fn mob_to_nbt(
         put_map(
             map,
             "Inventory",
-            Tag::List(
-                m.extra
-                    .inventory
-                    .iter()
-                    .map(crate::save::item_to_nbt)
-                    .collect(),
-            ),
+            crate::mobs::villager::carried_nbt(&m.extra.inventory),
         );
     }
     let species = m.species();
@@ -1387,13 +1384,7 @@ pub fn mob_to_nbt(
                 // InventoryCarrier.writeInventoryToTag.
                 map.insert(
                     "Inventory".into(),
-                    Tag::List(
-                        m.extra
-                            .inventory
-                            .iter()
-                            .map(crate::save::item_to_nbt)
-                            .collect(),
-                    ),
+                    crate::mobs::villager::carried_nbt(&m.extra.inventory),
                 );
             }
         }

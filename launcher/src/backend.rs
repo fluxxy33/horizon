@@ -5,7 +5,6 @@ use crate::download_retry::Failure as DownloadFailure;
 use crate::i18n::trf;
 use crate::{account, mojang, sources};
 use horizon_platform::{prepare, prepared_files};
-pub use horizon_release_sign::dist_store::ReleaseSource;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -17,7 +16,7 @@ pub mod prepare_job;
 mod prepare_store;
 use prepare_store::{prepare_minecraft_dir, OwnerDownload, PrepareMinecraft};
 
-/// Authority for game, launcher and native SDK release reads on this fork.
+/// Authority for game, launcher and native SDK release reads.
 pub const REPO: &str = "horizon-rust/horizon";
 
 /// Where a crash is reported.
@@ -730,70 +729,30 @@ const FRESH: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 /// The signed lists for one operation ([`crate::dist::snapshot`]), refreshed first when the last
 /// refresh is older than [`FRESH`] (`fresh`: always). A refresh that fails keeps the record, so
 /// offline still works; without a record its error is said.
-fn release_list_with(fresh: bool) -> Result<(crate::dist::Snapshot, ReleaseSource), String> {
+fn release_list_with(fresh: bool) -> Result<crate::dist::Snapshot, String> {
     static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
     let due = fresh || {
         let last = *LAST.lock().unwrap_or_else(|e| e.into_inner());
         last.is_none_or(|t| t.elapsed() >= FRESH)
     };
     if !due {
-        return crate::dist::snapshot().map(|s| (s, ReleaseSource::Stored));
+        return crate::dist::snapshot();
     }
-    let mut confirmed = horizon_release_sign::dist_store::ReleaseConfirmation::default();
-    let refreshed = crate::dist::refresh_with_confirmation(&mut confirmed);
+    let refreshed = crate::dist::refresh();
     *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
     match refreshed {
         // Keep the snapshot that was checked, not a later read of a possibly different record.
-        Ok(r) => Ok((r.snapshot, r.release_source)),
+        Ok(r) => Ok(r.snapshot),
         // An invalid `HORIZON_DIST` fails both the same way: said once.
         Err(why) => {
             crate::launcher_log::outcome("Refresh signed lists", false);
-            let snapshot = crate::dist::snapshot().map_err(|e| {
-                if why == e {
-                    e
-                } else {
-                    format!("{e} ({why})")
-                }
-            })?;
-            let source = confirmed.source(&snapshot);
-            Ok((snapshot, source))
+            crate::dist::snapshot().map_err(|e| if why == e { e } else { format!("{e} ({why})") })
         }
     }
 }
 
 pub(crate) fn release_list() -> Result<crate::dist::Snapshot, String> {
-    release_list_with(false).map(|(snapshot, _)| snapshot)
-}
-
-/// A window may display a stored list, but only a confirmed one clears a failed Stable offer.
-pub struct ReleaseCatalog {
-    pub builds: Vec<Release>,
-    pub source: ReleaseSource,
-}
-
-impl ReleaseCatalog {
-    /// Only a network read started after the most recent failure permits another offer.
-    pub fn clears_stable_failure(&self, requested: u64, current: u64) -> bool {
-        self.source == ReleaseSource::Network && requested == current
-    }
-}
-
-pub fn release_catalog() -> Result<ReleaseCatalog, String> {
-    let (snapshot, source) = release_list_with(false)?;
-    Ok(ReleaseCatalog {
-        builds: game_releases(snapshot.releases()?),
-        source,
-    })
-}
-
-/// The game's builds as the bases list them now, never only the record.
-pub fn releases_from_network() -> Result<Vec<Release>, String> {
-    let (snapshot, source) = release_list_with(true)?;
-    let list = snapshot.releases()?;
-    if source == ReleaseSource::Stored {
-        return Err("No host confirmed the saved releases list.".into());
-    }
-    Ok(game_releases(list))
+    release_list_with(false)
 }
 
 /// The tags in `list` that pass `keep`, newest first, with the file named `asset`.
@@ -842,7 +801,7 @@ fn is_launcher_tag(tag: &str) -> bool {
 /// The newest Nightly with a build for this platform is current. Launcher, SDK and tool tags
 /// are left out.
 pub fn releases() -> Result<Vec<Release>, String> {
-    Ok(release_catalog()?.builds)
+    Ok(game_releases(release_list()?.releases()?))
 }
 
 /// The game's builds in `list`, newest first. A Nightly is listed under the version it installs as
@@ -934,8 +893,6 @@ pub struct Links {
     pub discord: String,
     pub sponsor: String,
     pub website: String,
-    /// A roadmap page (empty: no button).
-    pub roadmap: String,
     /// The modding book.
     pub docs: String,
     /// The official server's address, as servers.dat lists it (`server_list::add_official`).
@@ -975,7 +932,6 @@ impl Links {
                 ("discord", &mut links.discord),
                 ("sponsor", &mut links.sponsor),
                 ("website", &mut links.website),
-                ("roadmap", &mut links.roadmap),
                 ("docs", &mut links.docs),
                 ("official_server", &mut links.official_server),
             ] {
@@ -1470,6 +1426,24 @@ pub use developer_play::{
 /// checksum), and unpacks it as the installed version `tag`.
 pub(crate) mod installation;
 pub(crate) use installation::{install_as, version_lock, version_lock_in};
+
+/// Keep the approved executable, controller and staged dependencies on one
+/// install through the launch handshake, even for a same-tag reinstall.
+pub struct AgentBuildGuard {
+    _version: installation::VersionLock,
+    _publication: horizon_platform::mod_package::runtime_leases::Publication,
+}
+
+pub fn hold_agent_build(tag: &str) -> Result<AgentBuildGuard, String> {
+    let publication = crate::run_leases::installation().map_err(crate::native_mods::cache_error)?;
+    let installed = resolve_version(Some(tag))?;
+    let version = installation::try_version_lock_in(&versions_dir(), &installed)
+        .ok_or_else(|| crate::native_mods::cache_error(crate::native_cache::Error::Busy))?;
+    Ok(AgentBuildGuard {
+        _version: version,
+        _publication: publication,
+    })
+}
 
 /// Removes `tag` unless an instance or program uses it, or a native build takes its resources.
 /// A build that predates runtime leases takes none, so no lease can ever prove its
@@ -3657,8 +3631,8 @@ fn start_crash_action_with_env<S: AsRef<str>>(
 /// Whether a game's exit can be a native crash in a graphics driver. On Windows, an NTSTATUS error
 /// code such as 0xC0000005; Stop's `TerminateProcess` leaves exit code 1. On Unix, a signal other
 /// than the SIGKILL Stop sends to the game's group or the SIGTERM and SIGINT of a shutdown; or
-/// exit code 1, which the run holder reports for a game that died by a signal
-/// (`horizon_mod_package::holder::enter`).
+/// a fault reported by the run holder (`horizon_mod_package::holder::enter`). Older games
+/// report every signal as 1, so retain their fallback when the renderer log also matches.
 pub fn native_crash_exit(status: std::process::ExitStatus) -> bool {
     #[cfg(windows)]
     {
@@ -3671,7 +3645,19 @@ pub fn native_crash_exit(status: std::process::ExitStatus) -> bool {
         use std::os::unix::process::ExitStatusExt;
         match status.signal() {
             Some(signal) => ![libc::SIGKILL, libc::SIGTERM, libc::SIGINT].contains(&signal),
-            None => status.code() == Some(1),
+            // Wrappers can also return ordinary high exit codes. Recognize only native faults.
+            None => status.code().is_some_and(|code| {
+                code == 1
+                    || matches!(
+                        code - 128,
+                        libc::SIGSEGV
+                            | libc::SIGBUS
+                            | libc::SIGILL
+                            | libc::SIGABRT
+                            | libc::SIGFPE
+                            | libc::SIGTRAP
+                    )
+            }),
         }
     }
 }
@@ -3877,7 +3863,12 @@ fn strip_launcher_render_env(cmd: &mut Command) {
 }
 
 pub fn client_command(tag: &str) -> Command {
-    let home = game_home();
+    client_command_in(tag, game_home())
+}
+
+/// A supervised launch leases a separate runtime slot and never uses the
+/// player's game folder for that slot.
+pub fn client_command_in(tag: &str, home: PathBuf) -> Command {
     let _ = fs::create_dir_all(&home);
     let mut cmd = Command::new(client_program(tag));
     if crate::developer_install::uses_developer(tag) {
@@ -4121,12 +4112,8 @@ pub fn resolve_version(requested: Option<&str>) -> Result<String, String> {
             .ok_or_else(|| format!("{tag} is not installed."));
     }
     let settings = Settings::load();
-    crate::nightly::latest_for(
-        crate::instances::Channel::Nightly,
-        &installed,
-        settings.selected.as_deref(),
-    )
-    .ok_or_else(no_version_installed)
+    crate::nightly::latest_for(&installed, settings.selected.as_deref())
+        .ok_or_else(no_version_installed)
 }
 
 /// What a command that needs an installed version says when there is none: the way to get one.
@@ -4154,15 +4141,15 @@ pub fn remove_version(tag: &str) -> Result<(), String> {
 }
 
 fn refresh_selection_after_removal(tag: &str) -> Result<(), String> {
-    let mut settings = Settings::load_checked()?;
-    if [settings.selected.as_deref(), settings.following.as_deref()].contains(&Some(tag)) {
-        let newest =
-            crate::nightly::latest_for(crate::instances::Channel::Nightly, &installed(), None);
+    Settings::edit_selection(None, |settings| {
+        if ![settings.selected.as_deref(), settings.following.as_deref()].contains(&Some(tag)) {
+            return false;
+        }
+        let newest = crate::nightly::latest_for(&installed(), None);
         settings.selected = newest.clone();
         settings.following = newest;
-        settings.save()?;
-    }
-    Ok(())
+        true
+    })
 }
 
 /// How many of the newest managed versions of each kind stay installed by default.
@@ -4246,7 +4233,9 @@ pub(crate) fn in_use(_tag: &str) -> bool {
 /// turned that off, keeping the just-installed version, the newest few, and the builds in use.
 /// Failed removals are logged. Returns the versions deleted.
 pub fn prune_old_versions(just_installed: &str) -> Vec<String> {
-    let settings = Settings::load();
+    let Ok(settings) = Settings::load_checked() else {
+        return Vec::new();
+    };
     if !settings.auto_prune() {
         return Vec::new();
     }
@@ -4552,7 +4541,7 @@ fn launcher_update_from(releases: &[Release], own: &str) -> Option<Release> {
 /// page's Refresh).
 pub fn releases_and_updates(
     fresh: bool,
-    on_releases: impl FnOnce(Result<ReleaseCatalog, String>),
+    on_releases: impl FnOnce(Result<Vec<Release>, String>),
 ) -> Result<Updates, String> {
     releases_and_updates_with(
         || release_list_with(fresh),
@@ -4563,16 +4552,16 @@ pub fn releases_and_updates(
 }
 
 fn releases_and_updates_with(
-    load: impl FnOnce() -> Result<(crate::dist::Snapshot, ReleaseSource), String>,
+    load: impl FnOnce() -> Result<crate::dist::Snapshot, String>,
     installed: impl FnOnce() -> Vec<String>,
     launchers: impl FnOnce(&horizon_release_sign::dist::Releases) -> Vec<Release>,
-    on_releases: impl FnOnce(Result<ReleaseCatalog, String>),
+    on_releases: impl FnOnce(Result<Vec<Release>, String>),
 ) -> Result<Updates, String> {
     let snapshot = load();
-    let (list, source) = match snapshot
+    let list = match snapshot
         .as_ref()
         .map_err(String::clone)
-        .and_then(|(s, source)| s.releases().map(|list| (list, *source)))
+        .and_then(|s| s.releases())
     {
         Ok(found) => found,
         Err(e) => {
@@ -4584,10 +4573,7 @@ fn releases_and_updates_with(
     let installed_versions = installed();
     let horizon = horizon_update(&releases, &installed_versions)
         .or_else(|| architecture_update(&releases, &installed_versions));
-    on_releases(Ok(ReleaseCatalog {
-        builds: releases,
-        source,
-    }));
+    on_releases(Ok(releases));
     Ok(Updates {
         horizon,
         launcher: launcher_update(&launchers(list)),
@@ -4670,20 +4656,19 @@ fn install_tag_with(
         }
     }
     if as_update {
-        let mut settings = Settings::load_for_install(&before);
-        if downgrade.is_none()
-            && settings.apply_install(
-                &release.tag,
-                &before,
-                &installed(),
-                InstallCause {
-                    update: true,
-                    instance: None,
-                },
-            )
-        {
-            settings.save()?;
-        }
+        // A rollback keeps the selection, but still needs readable settings before cleanup.
+        Settings::edit_selection(Some(&before), |settings| {
+            downgrade.is_none()
+                && settings.apply_install(
+                    &release.tag,
+                    &before,
+                    &installed(),
+                    InstallCause {
+                        update: true,
+                        instance: None,
+                    },
+                )
+        })?;
     } else if let Some(target) = target {
         crate::instances::finish_manual_install(&target, &release.tag)?;
     }
@@ -5716,6 +5701,19 @@ pub enum Job {
 pub struct Running {
     pub child: Arc<Mutex<Child>>,
     pub stdin: Option<ChildStdin>,
+    pub told: Arc<Mutex<Told>>,
+}
+
+/// What of a process's output and end the window is told.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum Told {
+    /// Its lines, then its `Msg::Exit`.
+    #[default]
+    All,
+    /// Only its `Msg::BehindExit`: it runs behind another game.
+    Behind,
+    /// Nothing more: its end was sent.
+    Ended,
 }
 
 pub use crate::run_leases::control::startup_cleanup;
@@ -5859,7 +5857,7 @@ mod tests {
     }
 
     #[test]
-    fn offline_releases_stay_visible_but_only_a_host_can_confirm_the_same_build_again() {
+    fn offline_releases_stay_visible_after_an_online_refresh() {
         use horizon_release_sign::dist_store::{refresh, Anchor};
         let keys = crate::dist::tests::Keys::new();
         let roles = keys.roles(1);
@@ -5873,7 +5871,7 @@ mod tests {
             1,
             1,
             serde_json::json!([{
-                "tag": "v0.3.0", "title": "Stable", "sums": "0".repeat(64), "files": []
+                "tag": "v0.3.0", "title": "Historical release", "sums": "0".repeat(64), "files": []
             }]),
         );
         let check = |online: bool| {
@@ -5887,23 +5885,16 @@ mod tests {
             .unwrap();
             let mut shown = None;
             releases_and_updates_with(
-                || Ok((result.snapshot, result.release_source)),
+                || Ok(result.snapshot),
                 Vec::new,
                 launcher_releases_in,
                 |catalog| shown = Some(catalog.unwrap()),
             )
             .unwrap();
-            let catalog = shown.unwrap();
-            assert_eq!(catalog.builds[0].tag, "v0.3.0");
-            catalog
+            assert_eq!(shown.unwrap()[0].tag, "v0.3.0");
         };
-        let early = check(true);
-        assert!(early.clears_stable_failure(0, 0));
-        // A failure arrives while the first result is queued. A cached read
-        // can't clear it either, even when requested after that failure.
-        assert!(!early.clears_stable_failure(0, 1));
-        assert!(!check(false).clears_stable_failure(1, 1));
-        assert!(check(true).clears_stable_failure(1, 1));
+        check(true);
+        check(false);
     }
 
     /// A launcher installs only when its `SHA256SUMS` is the one the list pins and is signed for
@@ -7370,13 +7361,16 @@ pub fn {f}("
             use std::os::unix::process::ExitStatusExt;
             // Raw wait statuses: a signal number alone, or an exit code shifted by 8.
             let exit = |raw: i32| native_crash_exit(std::process::ExitStatus::from_raw(raw));
-            assert!(exit(libc::SIGSEGV), "the game itself");
-            assert!(
-                exit(1 << 8),
-                "the run holder's report of a game killed by a signal"
-            );
-            assert!(!exit(libc::SIGKILL), "Stop");
-            assert!(!exit(libc::SIGTERM));
+            for signal in [libc::SIGSEGV, libc::SIGABRT, libc::SIGBUS] {
+                assert!(exit(signal));
+                assert!(exit((128 + signal) << 8));
+            }
+            for signal in [libc::SIGKILL, libc::SIGTERM, libc::SIGINT] {
+                assert!(!exit(signal));
+                assert!(!exit((128 + signal) << 8));
+            }
+            assert!(exit(1 << 8), "older run holders");
+            assert!(!exit(101 << 8), "Rust panic");
             assert!(!exit(2 << 8));
         }
     }
@@ -8504,7 +8498,7 @@ pub fn {f}("
             selection_after_install(Some(n19), Some(n18), n20, &before, &now, update),
             Some(true)
         );
-        // Home's Stable update, or a Stable instance: never moves a selection the launcher has.
+        // An instance download without a matching pin leaves an existing selection alone.
         assert_eq!(
             selection_after_install(Some(n19), Some(n19), n20, &before, &now, pinned(false)),
             None
@@ -8615,16 +8609,16 @@ pub fn {f}("
         let file = dir.path().join("settings.json");
         let before = [n19, n18].map(String::from);
         let now = [n20, n19, n18].map(String::from);
-        let stable = InstallCause {
+        let unpinned = InstallCause {
             update: false,
             instance: Some(false),
         };
-        // A file from before `following` on f00125f, the newest; Home's Stable update installs
+        // A file from before `following` on f00125f, the newest; an unpinned instance installs
         // 0a875da and its completion reads the file. The selection stays and follows, and the
         // completion's save writes that.
         fs::write(&file, format!(r#"{{"selected": "{n19}"}}"#)).unwrap();
         let mut settings = Settings::load_for_install_from(&file, &before);
-        assert!(!settings.apply_install(n20, &before, &now, stable));
+        assert!(!settings.apply_install(n20, &before, &now, unpinned));
         assert_eq!(settings.selected.as_deref(), Some(n19));
         assert_eq!(settings.following.as_deref(), Some(n19));
         let saved = serde_json::to_string(&settings).unwrap();
@@ -8645,7 +8639,7 @@ pub fn {f}("
         // A legacy pick of an older build stays a pick through the same completion.
         fs::write(&file, format!(r#"{{"selected": "{n18}"}}"#)).unwrap();
         let mut picked = Settings::load_for_install_from(&file, &before);
-        assert!(!picked.apply_install(n20, &before, &now, stable));
+        assert!(!picked.apply_install(n20, &before, &now, unpinned));
         assert_eq!(
             (picked.selected.as_deref(), picked.following.as_deref()),
             (Some(n18), None)
@@ -8942,9 +8936,9 @@ pub fn {f}("
         assert_eq!(defaults.sponsor, "https://opencollective.com/horizonrust");
         assert_eq!(defaults.website, "https://playhorizon.dev");
         assert_eq!(
-            Links::parse(r#"{"roadmap":"https://example.org/tasks","docs":" "}"#),
+            Links::parse(r#"{"website":"https://example.org","docs":" "}"#),
             Links {
-                roadmap: "https://example.org/tasks".into(),
+                website: "https://example.org".into(),
                 docs: String::new(),
                 ..defaults.clone()
             }
@@ -9005,7 +8999,7 @@ pub fn {f}("
         ] {
             assert_eq!(
                 Links::parse(&format!(
-                    r#"{{"discord": "{bad}", "sponsor": "{bad}", "website": "{bad}", "roadmap": "{bad}", "docs": "{bad}"}}"#
+                    r#"{{"discord": "{bad}", "sponsor": "{bad}", "website": "{bad}", "docs": "{bad}"}}"#
                 )),
                 defaults
             );
@@ -10383,7 +10377,14 @@ pub fn {f}("
         let script = dir.join("horizon-launcher");
         let holds = dir.join("holds");
         let body = "#!/bin/sh\necho 'horizon-launcher 0.2.109-mirror.4'\nsleep $(cat \"${0%/*}/holds\") &\nexit 0\n";
-        fs::write(&script, body).unwrap();
+        // A parallel fork can inherit our writable descriptor until exec and
+        // leave the new script busy. Open it only in the writer child.
+        assert!(std::process::Command::new("sh")
+            .args(["-c", r#"printf %s "$1" > "$2""#, "write-probe", body])
+            .arg(&script)
+            .status()
+            .unwrap()
+            .success());
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
         // Started once without a limit: macOS checks a new script before its first start, which
         // takes half a second, or many when other new programs start too.
@@ -10450,6 +10451,150 @@ pub fn {f}("
             tags(&["v0.2.88", "v0.2.85", "v0.2.80"])
         );
         assert!(stale_versions(&installed, 9, &[], |_| false).is_empty());
+    }
+
+    fn in_cli_settings_home(test: &str) -> bool {
+        if std::env::var_os("HORIZON_TEST_CLI_SETTINGS").is_some() {
+            return true;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--include-ignored", "--exact", test])
+            .env("HORIZON_TEST_CLI_SETTINGS", "1")
+            .env("HORIZON_LAUNCHER_HOME", root.path().join("launcher"))
+            .env("HORIZON_HOME", root.path().join("game"))
+            .env(
+                "HORIZON_LAUNCHER_LOCATION_FILE",
+                root.path().join("location.json"),
+            )
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout} {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        false
+    }
+
+    fn update_with_settings(tag: &str, during: &[u8]) -> Result<String, String> {
+        let path = data_dir().join("settings.json");
+        let release = Release {
+            tag: tag.into(),
+            name: tag.into(),
+            body: String::new(),
+            date: String::new(),
+            time: String::new(),
+            asset: Some(("fixture".into(), 1)),
+            withdrawn: false,
+            prerelease: false,
+            nightly: crate::nightly::date_of(tag).map(|_| "nightly".into()),
+            minecraft: None,
+        };
+        install_tag_with(
+            tag,
+            true,
+            || Ok(vec![release]),
+            |_| {
+                let dir = version_dir(tag);
+                fs::create_dir_all(&dir).unwrap();
+                fs::write(dir.join(COMPLETE), "").unwrap();
+                fs::write(&path, during).unwrap();
+                Ok(())
+            },
+        )
+    }
+
+    #[test]
+    fn cli_switches_preserve_unrelated_preferences() {
+        if !in_cli_settings_home("backend::tests::cli_switches_preserve_unrelated_preferences") {
+            return;
+        }
+        let path = data_dir().join("settings.json");
+        fs::create_dir_all(data_dir()).unwrap();
+        let mut expected = serde_json::json!({
+            "selected": "v0.2.96", "following": null, "game_args": "--keep",
+            "future_preference": {"enabled": true}, "cli_path": true
+        });
+        fs::write(&path, expected.to_string()).unwrap();
+        let read =
+            || serde_json::from_slice::<serde_json::Value>(&fs::read(&path).unwrap()).unwrap();
+
+        Settings::set_cli_path(false).unwrap();
+        expected["cli_path"] = false.into();
+        assert_eq!(read(), expected);
+
+        Settings::set_desktop_entry(true).unwrap();
+        expected["desktop_entry"] = true.into();
+        assert_eq!(read(), expected);
+    }
+
+    #[test]
+    fn cli_update_keeps_the_settings_saved_during_download() {
+        if !in_cli_settings_home(
+            "backend::tests::cli_update_keeps_the_settings_saved_during_download",
+        ) {
+            return;
+        }
+        let path = data_dir().join("settings.json");
+        let result = update_with_settings("v0.2.96", b"{");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{");
+        assert!(result.unwrap_err().contains("settings.json"));
+
+        let mut latest = serde_json::json!({
+            "selected": "v0.2.96", "prune_old_versions": false,
+            "game_args": "--changed", "future_preference": {"enabled": true}
+        });
+        update_with_settings("v0.2.97", latest.to_string().as_bytes()).unwrap();
+        latest["selected"] = "v0.2.97".into();
+        latest["following"] = "v0.2.97".into();
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved, latest);
+
+        let pick = r#"{"selected":"v0.2.96","following":null,"prune_old_versions":false}"#;
+        update_with_settings("v0.2.98", pick.as_bytes()).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), pick);
+    }
+
+    #[test]
+    fn cli_rollback_rejects_malformed_settings_before_pruning() {
+        if !in_cli_settings_home(
+            "backend::tests::cli_rollback_rejects_malformed_settings_before_pruning",
+        ) {
+            return;
+        }
+        let older = "nightly-2026-11-18-dd67b76";
+        let rollback = "nightly-2026-11-19-f00125f";
+        let newest = "nightly-2026-11-20-0a875da";
+        // The automatic Nightly is eligible for Nightly cleanup, the third release for pruning.
+        let previous = [older, newest, "v0.2.96", "v0.2.97", "v0.2.98"];
+        for tag in previous {
+            let dir = version_dir(tag);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join(CLIENT), b"pre-holder game").unwrap();
+            fs::write(dir.join(COMPLETE), "").unwrap();
+        }
+        mark_auto_installed(older).unwrap();
+        let path = data_dir().join("settings.json");
+        let broken = br#"{"prune_old_versions":false,"#;
+        let result = update_with_settings(rollback, broken);
+        assert_eq!(fs::read(&path).unwrap(), broken);
+        for tag in previous {
+            assert!(is_installed(tag), "{tag} was removed after a failed read");
+            assert_eq!(
+                fs::read(version_dir(tag).join(CLIENT)).unwrap(),
+                b"pre-holder game"
+            );
+        }
+        assert!(result.unwrap_err().contains("settings.json"));
+
+        // The valid rollback still leaves a follower on the newer Nightly.
+        let pick = format!(
+            r#"{{"selected":"{newest}","following":"{newest}","prune_old_versions":false}}"#
+        );
+        update_with_settings(rollback, pick.as_bytes()).unwrap();
+        assert_eq!(fs::read_to_string(path).unwrap(), pick);
     }
 
     #[test]
@@ -10818,6 +10963,7 @@ pub fn {f}("
             running: Running {
                 child: Arc::new(Mutex::new(child)),
                 stdin: None,
+                told: Arc::default(),
             },
             log: Arc::new(Mutex::new(std::collections::VecDeque::from([
                 "one".to_owned()

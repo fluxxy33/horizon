@@ -203,6 +203,7 @@ pub use fluids::{
     fluid_can_be_replaced_with, fluid_drip_particle, fluid_explosion_resistance,
     fluid_randomly_ticks, fluid_tick_delay,
 };
+pub use hooks::feet_can_tilt_big_dripleaf;
 
 /// A write a block's part asks for when an entity is inside it (`Block.entityInside`'s
 /// own `setBlockAndUpdate` or `destroyBlock`), at the block the entity touched. The
@@ -1188,6 +1189,14 @@ pub trait LevelAccess: BlockEntityNeighbors {
     fn golem_heads(&self) -> Option<&data::BlockSet> {
         None
     }
+    /// Membership in this world's loaded tags. An absent tag in a loaded
+    /// registry answers false. None uses the bundled block or fluid tags.
+    fn block_tag_contains(&self, _tag: &str, _block: &str) -> Option<bool> {
+        None
+    }
+    fn fluid_tag_contains(&self, _tag: &str, _fluid: &str) -> Option<bool> {
+        None
+    }
     /// The level's dimension type.
     fn dimension_type(&self) -> &DimensionFacts {
         DimensionFacts::of_level(self.level_key())
@@ -1568,6 +1577,21 @@ pub trait LevelAccess: BlockEntityNeighbors {
     /// placed at `pos` (`BlockEntity.loadWithComponents`): a bee nest a grown
     /// tree placed gets its bees. Levels without block entities drop it.
     fn load_block_entity(&mut self, _pos: BlockPos, _nbt: horizon_core::nbt::Compound) {}
+    /// Residency and level policy, before committing any of a mod feature's edits.
+    fn can_write_mod_feature(&self, pos: BlockPos) -> bool {
+        self.is_loaded(pos)
+    }
+    /// A validated feature payload for the state at this edit, even if a later edit
+    /// replaces it. Notify viewers even for an entity-only update.
+    fn load_feature_block_entity(
+        &mut self,
+        pos: BlockPos,
+        _state: BlockStateId,
+        nbt: horizon_core::nbt::Compound,
+    ) {
+        self.load_block_entity(pos, nbt);
+        self.send_block_updated(pos);
+    }
     fn create_feature_spawner(&mut self, _pos: BlockPos, _nbt: horizon_core::nbt::Compound) {}
     /// Biome identifier at `pos` (`minecraft:plains`), for features placed by
     /// block behaviour (bone meal flowers). None when unknown.
@@ -2304,6 +2328,20 @@ impl Behaviours {
         pos: BlockPos,
     ) {
         self.sim(level, ticks).boat_inside(pos);
+    }
+    /// Whether a falling block breaks a block of `state` it is inside
+    /// ([`Self::falling_block_inside`]): frogspawn.
+    pub fn breaks_for_falling_block(&self, state: BlockStateId) -> bool {
+        self.data(state).is(classes::Class::Frogspawn)
+    }
+    /// `FrogspawnBlock.entityInside` for a falling block whose box is inside `pos`.
+    pub fn falling_block_inside<L: LevelAccess + ?Sized>(
+        &self,
+        level: &mut L,
+        ticks: &mut Ticks,
+        pos: BlockPos,
+    ) {
+        self.sim(level, ticks).falling_block_inside(pos);
     }
     /// `DaylightDetectorBlock.tickEntity` of the daylight detector at `pos`:
     /// its signal follows the sky every 20 game ticks. The detector's ticker

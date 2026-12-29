@@ -31,10 +31,23 @@ use windows::{
     },
 };
 
-/// The amount of time to wait while trying to obtain a lock to the adapter context
-const CONTEXT_LOCK_TIMEOUT_SECS: u64 = 1;
+/// The amount of time to wait while trying to obtain a lock to the adapter context.
+/// Horizon: as in `egl.rs`, not upstream's 1: a slow driver draws a frame with the lock held, and
+/// a background thread that gave up while it was unwinding ended the game.
+const CONTEXT_LOCK_TIMEOUT_SECS: u64 = 6;
 const CONTEXT_RELEASE_BEHAVIOR_ARB: c_int = 0x2097;
 const CONTEXT_RELEASE_BEHAVIOR_NONE_ARB: c_int = 0;
+
+/// A coherent, persistently mapped upload buffer. The GL allocation owns
+/// the pointer until deletion. Only a HAL map grants access to the bytes.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct PersistentUpload(pub(super) ptr::NonNull<u8>);
+
+// SAFETY: the address is independent of the thread holding the WGL context.
+// The HAL mapping contract orders CPU writes after the previous submission
+// has completed and forbids concurrent use of the mapped range.
+unsafe impl Send for PersistentUpload {}
+unsafe impl Sync for PersistentUpload {}
 
 /// A wrapper around a `[`glow::Context`]` and the required WGL context that uses locking to
 /// guarantee exclusive access when shared with multiple threads.
@@ -67,7 +80,7 @@ impl AdapterContext {
     pub fn lock(&self) -> AdapterContextLock<'_> {
         let inner = self
             .inner
-            // Don't lock forever. If it takes longer than 1 second to get the lock we've got a
+            // Don't lock forever. If it takes longer than 6 seconds to get the lock we've got a
             // deadlock and should panic to show where we got stuck
             .try_lock_for(Duration::from_secs(CONTEXT_LOCK_TIMEOUT_SECS))
             .expect("Could not lock adapter context. This is most-likely a deadlock.");

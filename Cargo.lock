@@ -2331,6 +2331,14 @@ name = "horizon-addresses"
 version = "0.1.0"
 
 [[package]]
+name = "horizon-agent-session-game"
+version = "0.1.0"
+dependencies = [
+ "horizon-game",
+ "horizon-mod-api",
+]
+
+[[package]]
 name = "horizon-anticheat"
 version = "0.1.0"
 dependencies = [
@@ -2454,6 +2462,7 @@ dependencies = [
  "horizon-bench",
  "horizon-chat-filter",
  "horizon-client-core",
+ "horizon-client-debug",
  "horizon-client-gameplay",
  "horizon-client-input",
  "horizon-client-lib",
@@ -2528,6 +2537,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "horizon-client-debug"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "horizon-client-core",
+ "horizon-client-input",
+ "horizon-client-perf",
+ "horizon-client-render",
+ "horizon-core",
+ "horizon-mod-vocab",
+ "horizon-protocol",
+ "horizon-threads",
+ "horizon-world",
+ "log",
+ "serde_json",
+]
+
+[[package]]
 name = "horizon-client-gameplay"
 version = "0.1.0"
 dependencies = [
@@ -2575,6 +2602,7 @@ dependencies = [
  "horizon-assets",
  "horizon-bench",
  "horizon-client-core",
+ "horizon-client-debug",
  "horizon-client-input",
  "horizon-client-perf",
  "horizon-client-render",
@@ -3363,6 +3391,7 @@ dependencies = [
  "prost-build",
  "prost-types",
  "protox",
+ "serde",
 ]
 
 [[package]]

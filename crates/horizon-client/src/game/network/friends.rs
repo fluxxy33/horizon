@@ -149,6 +149,10 @@ fn summary(state: &HostState) -> String {
     summary
 }
 
+fn friends_visible(sharing: bool, remote: bool, integrated: bool) -> bool {
+    sharing || !remote || integrated
+}
+
 impl Game<'_> {
     /// The pause menu's Friends button.
     pub(super) fn open_friends(&mut self) {
@@ -228,6 +232,11 @@ impl Game<'_> {
     }
     /// With the screen's settings, which the world has before anyone can join.
     fn friends_start_with(&mut self, setup: Option<Setup>) -> Result<()> {
+        if self.options.agent_session.is_some() {
+            return Err(
+                horizon_client::lang::get("horizon.developer_offline.single_player").into(),
+            );
+        }
         if self.friends.is_some() {
             return Ok(());
         }
@@ -503,14 +512,19 @@ impl Game<'_> {
 
     /// Whether the pause menu offers Play with Friends (a singleplayer world).
     pub(super) fn friends_shown(&self) -> bool {
-        self.friends_view().shown
+        friends_visible(
+            self.friends.is_some(),
+            self.remote.is_some(),
+            self.integrated.is_some(),
+        )
     }
 
     /// What Play with Friends shows.
     pub(super) fn friends_view(&self) -> FriendsView {
+        let shown = self.friends_shown();
         let Some(s) = &self.friends else {
             return FriendsView {
-                shown: self.remote.is_none() || self.integrated.is_some(),
+                shown,
                 setup: self.friends_setup,
                 ..FriendsView::default()
             };
@@ -529,7 +543,7 @@ impl Game<'_> {
             .map(|(what, _)| what);
         let (guest_ids, guests) = self.friends_guests().into_iter().unzip();
         FriendsView {
-            shown: true,
+            shown,
             sharing: true,
             help: (!reachable && code.is_some()).then(|| reach::HELP_URL.to_owned()),
             code,
@@ -620,6 +634,19 @@ mod tests {
         assert_eq!(super::java_id(&packet(b"10.0.0.2")), None);
         assert_eq!(super::java_id(&[]), None);
         assert_eq!(super::java_id(&[0xfe, 1, 0xfa]), None);
+    }
+
+    #[test]
+    fn only_a_remote_session_without_sharing_or_an_integrated_server_hides_friends() {
+        for (remote, integrated, visible) in [
+            (false, false, true),
+            (false, true, true),
+            (true, false, false),
+            (true, true, true),
+        ] {
+            assert_eq!(super::friends_visible(false, remote, integrated), visible);
+            assert!(super::friends_visible(true, remote, integrated));
+        }
     }
 
     /// Open to LAN before sharing, without commands but with a mode for each guest to choose.

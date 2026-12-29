@@ -10,7 +10,11 @@ use horizon_telemetry::scrub::Scrubber;
 use horizon_telemetry::upload::{self, Flush};
 use horizon_telemetry::{outbox, Choices, Consent, Item, Kind, Payload, Source};
 
-use crate::{account::Accounts, backend};
+use crate::{
+    account::Accounts,
+    backend,
+    i18n::{tr, trf},
+};
 
 /// How the data question and Settings open: the switches are off, the ping is on.
 pub const OPENING: &str = "These reports are off until you turn them on. The \"I'm playing\" ping is on until you turn it off.";
@@ -62,9 +66,10 @@ pub fn ping_only_if_allowed(cmd: &mut std::process::Command, allowed: bool) {
     }
 }
 
-/// How many play Horizon now (exact), if the server says.
+/// How many play Horizon now (exact), if the server says. Only reads the number: it sends
+/// nothing about the player, so no switch covers it.
 pub fn playing_now() -> Option<u64> {
-    let endpoint = horizon_telemetry::endpoint()?;
+    let endpoint = horizon_telemetry::count_endpoint()?;
     horizon_telemetry::live::fetch(&endpoint)
         .ok()
         .map(|count| count.playing)
@@ -286,7 +291,9 @@ pub fn answer(choices: Choices) -> Result<Consent, String> {
 
 /// [`answer`] for the game folder `main`.
 fn answer_in(main: &Path, choices: Choices) -> Result<Consent, String> {
-    let mut consent = Consent::load(main);
+    // Read the ID only after excluding deletion and the uploader's secret upgrade.
+    let _held = upload::hold_now(main)?.ok_or_else(|| tr("Try again").to_string())?;
+    let mut consent = Consent::load_for_update(main).map_err(|e| e.to_string())?;
     consent.answer(choices);
     consent.save(main).map_err(|e| e.to_string())?;
     outbox::retain_allowed(main);
@@ -298,6 +305,11 @@ fn answer_in(main: &Path, choices: Choices) -> Result<Consent, String> {
 /// waiting, one example of each kind, made on this machine.
 pub fn preview() -> (String, String) {
     let home = home();
+    let held = match upload::hold_now(&home) {
+        Ok(Some(file)) => file,
+        Ok(None) => return (tr("Try again").to_string(), String::new()),
+        Err(e) => return (e, String::new()),
+    };
     gather_profile_outboxes(&home);
     let waiting = outbox::retain_allowed(&home).len();
     if waiting > 0 {
@@ -307,6 +319,7 @@ pub fn preview() -> (String, String) {
         );
         return (what, upload::preview(&home));
     }
+    drop(held);
     let system = with_example_gpu(System::detect_in(Some(&home)));
     let examples = vec![
         Item::new(
@@ -371,6 +384,11 @@ pub fn with_example_gpu(mut system: System) -> System {
     system
 }
 
+fn clear_waiting(home: &Path) -> Result<(), String> {
+    outbox::clear(home).map_err(|e| e.to_string())?;
+    clear_profile_outboxes(home).map_err(|e| e.to_string())
+}
+
 /// "Delete my data": the server deletes everything sent under this install's ID, the waiting
 /// items go (in the main home and every profile's), and the install gets a new ID. If the server can't be reached, refuses (no valid
 /// delete proof registered yet), or sending is turned off so it can't be asked, the ID is kept
@@ -391,7 +409,22 @@ fn delete_my_data_in(
     endpoint: Option<String>,
     delete: impl FnOnce(&str, &str, &str) -> Result<(), String>,
 ) -> Result<String, String> {
-    let mut consent = Consent::load(home);
+    // No batch leaves under the old ID once the server has deleted it.
+    let _held =
+        match upload::hold_now(home) {
+            Ok(Some(held)) => held,
+            Ok(None) => return Err(tr(
+                "Reports are being sent right now, so nothing was deleted. Try again in a moment.",
+            )
+            .into()),
+            Err(e) => {
+                return Err(trf(
+                    "Nothing was deleted, as the uploads could not be paused: {error}",
+                    &[("error", &e)],
+                ))
+            }
+        };
+    let mut consent = Consent::load_for_update(home).map_err(|e| e.to_string())?;
     // An install saved before delete secrets existed gains and keeps one now, so the deletion
     // below presents the same secret its next upload would register. One that cannot be saved
     // here is dropped again rather than presented — this machine may not retain it, so no
@@ -404,14 +437,12 @@ fn delete_my_data_in(
         unsaved_new_secret = true;
     }
     let remote = match endpoint {
-        _ if consent.install_id.is_empty() => {
-            outbox::clear(home).map_err(|e| e.to_string())?;
-            clear_profile_outboxes(home).map_err(|e| e.to_string())?;
+        _ if consent.install_id.is_empty() && consent.pending_delete.is_empty() => {
+            clear_waiting(home)?;
             "Nothing was ever sent from here."
         }
         None => {
-            outbox::clear(home).map_err(|e| e.to_string())?;
-            clear_profile_outboxes(home).map_err(|e| e.to_string())?;
+            clear_waiting(home)?;
             return Err(
                 "Sending is turned off here (HORIZON_TELEMETRY_URL=off), so the server \
                 can't be asked to delete what was sent. Nothing is waiting, and this install keeps \
@@ -429,10 +460,24 @@ fn delete_my_data_in(
             );
         }
         Some(url) => {
-            // The waiting items go only once the server has deleted: clearing them first could
-            // strand the registration this install still needs on a refused deletion.
-            delete(&url, &consent.install_id, &consent.delete_secret).map_err(|e| {
-                if e.starts_with("the server refused") {
+            // Retire the ID on disk *before* asking. If cleanup or the final save fails,
+            // even a new process can only retry deletion, never upload with that ID.
+            let original = consent.clone();
+            if consent.pending_delete.is_empty() {
+                consent.pending_delete = std::mem::take(&mut consent.install_id);
+                consent.save(home).map_err(|e| e.to_string())?;
+            }
+            if let Err(e) = delete(&url, &consent.pending_delete, &consent.delete_secret) {
+                // A refusal may need a batch to register the proof. Only restore an
+                // active ID from this attempt, never one parked by a previous attempt.
+                if !original.install_id.is_empty() {
+                    original.save(home).map_err(|e| e.to_string())?;
+                } else if e.starts_with("the server refused") {
+                    // A legacy ID without registered proof cannot be uploaded again
+                    // to establish it: the previous request may have succeeded.
+                    return Err(format!("{e}. {} · {}", tr("Upload"), tr("Stopped")));
+                }
+                return Err(if e.starts_with("the server refused") {
                     format!(
                         "The server refused the deletion ({e}). Nothing was deleted, and this \
                          install keeps its ID and its waiting items, so it can be asked again \
@@ -440,10 +485,9 @@ fn delete_my_data_in(
                     )
                 } else {
                     format!("The server could not be reached ({e}). Try again later.")
-                }
-            })?;
-            outbox::clear(home).map_err(|e| e.to_string())?;
-            clear_profile_outboxes(home).map_err(|e| e.to_string())?;
+                });
+            }
+            clear_waiting(home)?;
             "The server deleted everything sent from here."
         }
     };
@@ -786,7 +830,12 @@ pub fn send() -> Flush {
     let home = home();
     match horizon_telemetry::endpoint() {
         Some(url) => {
-            gather_profile_outboxes(&home);
+            // Two launchers must not copy the same profile item into the main queue.
+            match upload::hold_now(&home) {
+                Ok(Some(_held)) => gather_profile_outboxes(&home),
+                Ok(None) => return Flush::Later,
+                Err(e) => return Flush::Failed(e),
+            }
             upload::flush(&home, &url)
         }
         None => Flush::Nothing,

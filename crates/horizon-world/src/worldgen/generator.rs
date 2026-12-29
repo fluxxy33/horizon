@@ -45,6 +45,7 @@ use super::{
 use crate::{
     heightmap::{HeightmapState, HeightmapType},
     registry::{BlockRegistry, BlockStateId},
+    retrogen::BelowZeroRetrogen,
 };
 use horizon_core::chunk_alias::LevelAlias;
 use horizon_core::{
@@ -885,6 +886,43 @@ impl SurfaceBiomeRegion {
     }
 }
 
+/// What [`GeneratorWorker::upgrade_proto`] keeps of the old chunk while it generates.
+pub(super) struct Upgrade {
+    retrogen: BelowZeroRetrogen,
+    saved_biomes: Vec<[Option<BiomeId>; 64]>,
+}
+/// `ProtoChunk.fillNoiseBiomesFromNoise` of an upgrading chunk: only y -64..-1 is sampled,
+/// where a biome that is not one of the new cave biomes gives way to the old one at y 0.
+fn upgrading_biomes(
+    saved: &[[Option<BiomeId>; 64]],
+    generated: &BiomeChunk<BiomeId>,
+    level_min_y: i32,
+    names: &[Arc<str>],
+) -> Result<BiomeChunk<BiomeId>, String> {
+    let mut out = generated.clone();
+    for (index, saved) in saved.iter().enumerate() {
+        let Some(mut values) = out.section(index).copied() else {
+            break;
+        };
+        for (value, saved) in values.iter_mut().zip(saved) {
+            *value = saved.unwrap_or(*value);
+        }
+        out.set_section(index, values);
+    }
+    let min_y = level_min_y.max(-64);
+    if min_y < 0 {
+        out.fill_with_retrogen(
+            min_y,
+            -1,
+            true,
+            |quart| Ok::<_, String>(*generated.noise_biome(quart)),
+            |id| names.get(id.0 as usize).map(AsRef::as_ref),
+        )
+        .map_err(|e| format!("{e:?}"))?;
+    }
+    Ok(out)
+}
+
 /// `NoiseGeneratorSettings`' `default_block` and `default_fluid`: a block state
 /// in 26.3's form, the id alone or `{"id", "properties"}`.
 fn state(
@@ -1290,6 +1328,16 @@ where
         fill_result.map_err(stage("biomes"))?;
         self.apply_mod_biomes(pos, &mut chunk)
             .map_err(stage("biomes"))?;
+        // `upscaleBiomes` and the surface of the chunks beside an old one read what its upgrade
+        // makes of its biomes, not what would generate there.
+        if let Some(saved) = self
+            .old_world
+            .get()
+            .and_then(|world| world.upgrading_biomes(pos.x, pos.z))
+        {
+            chunk = upgrading_biomes(&saved, &chunk, min, &self.data.biome_names)
+                .map_err(stage("biomes"))?;
+        }
         let chunk = Arc::new(chunk);
         self.biome_cache.insert((pos.x, pos.z), chunk.clone());
         Ok(Some(chunk))
@@ -1360,6 +1408,27 @@ where
         worker.terrain_context = context;
         result
     }
+    /// The block biomes of an upgrading center chunk from the noise biomes the 3x3 holds. Its
+    /// old neighbours have their saved ones, which the generator did not know when it baked them.
+    fn bake_beside_neighbours(&self, region: &mut [ProtoChunk; 9]) -> Result<(), GeneratorError> {
+        let pos = region[4].position();
+        let around = region.each_ref().map(|chunk| chunk.biomes.clone());
+        let biomes = SurfaceBiomeRegion::new(pos, around, self.zoom).map_err(stage("biomes"))?;
+        let baked = bake_biome_columns(
+            pos,
+            self.settings.level_min_y,
+            self.settings.level_height,
+            obfuscate_seed(self.seed),
+            |[x, z], bottom, count, out| match biomes.chunk(ChunkPos::new(x >> 2, z >> 2)) {
+                Some(chunk) => chunk.extend_column([x, z], bottom, count, out),
+                None => out.extend((0..count).map(|_| BiomeId(0))),
+            },
+        )
+        .map_err(stage("biomes"))?;
+        region[4].baked_biomes = Arc::new(baked);
+        region[4].biomes_replaced = false;
+        Ok(())
+    }
     /// With the native End source there are no badlands/iceberg extensions.
     /// Disabled aquifers with air as their default fluid can only add lava or
     /// air to the default solid, so this constant rule would rewrite each solid
@@ -1410,8 +1479,15 @@ where
     ) -> Result<ProtoChunk, GeneratorError> {
         // Taken before anything can panic: the worker outlives a failed job.
         let unfilled = std::mem::take(&mut worker.unfilled);
+        let upgrade = worker.upgrade.take();
         let data = &self.data;
-        let (min, height) = (self.settings.noise_min_y, self.settings.noise_height);
+        let (mut min, mut height) = (self.settings.noise_min_y, self.settings.noise_height);
+        if upgrade.is_some() {
+            // `NoiseSettings.clampToHeightAccessor`.
+            let top = min.saturating_add(height).min(0);
+            min = min.max(-64);
+            height = (top - min).max(0);
+        }
         let mut clock = std::time::Instant::now();
         // The biome ids present, as a bitset: ascending like a sorted set. The
         // registry's ordinary ids fit in the stack array; retain a spill only
@@ -1428,10 +1504,23 @@ where
         }
         let mut neighbors_opt: [Option<Arc<BiomeChunk<BiomeId>>>; 9] = Default::default();
         for (i, slot) in ready.iter_mut().enumerate() {
-            let chunk = match slot.take() {
+            let mut chunk = match slot.take() {
                 Some(chunk) => chunk,
                 None => self.biome_chunk(worker, around(i as i32))?,
             };
+            if i == 4
+                && let Some(upgrade) = &upgrade
+            {
+                chunk = Arc::new(
+                    upgrading_biomes(
+                        &upgrade.saved_biomes,
+                        &chunk,
+                        self.settings.level_min_y,
+                        &data.biome_names,
+                    )
+                    .map_err(stage("biomes"))?,
+                );
+            }
             let mut last = None;
             for &id in chunk.distinct_sections().iter().flatten() {
                 if last == Some(id) {
@@ -1482,6 +1571,8 @@ where
             data.states.clone(),
         )
         .map_err(stage("noise"))?;
+        let upgrading = upgrade.is_some();
+        chunk.set_below_zero_retrogen(upgrade.map(|upgrade| upgrade.retrogen));
         chunk.update_retro_gen_status(PreLightChunkStage::Biomes.status());
         chunk.set_generation_stage(PreLightChunkStage::Biomes);
         let (references, own_starts, across) = match &self.structures {
@@ -1586,7 +1677,8 @@ where
             .as_ref()
             .and_then(|s| s.beardifier(&references, &across, pos));
         // World fields belong to this chunk, and a mod's density function may answer anything.
-        let shares_surfaces = beard.is_none()
+        let shares_surfaces = !upgrading
+            && beard.is_none()
             && blender.is_empty()
             && super::mod_density_functions::mod_density_function_types().is_empty();
         if beard.is_some() || !blender.is_empty() {
@@ -1653,6 +1745,12 @@ where
         context.set_lattice(lattice);
         let mut block_entities = Vec::new();
         let generation = self.generation();
+        // Carvers reach the top of an upgrade's height, which bounds them.
+        let carving = if upgrading {
+            WorldGenerationContext::new(min, height, self.settings.sea_level)
+        } else {
+            generation
+        };
         // The surface rule, compiled by this worker's first chunk.
         let mut shared = worker
             .surface_rule
@@ -1673,7 +1771,7 @@ where
             // fill, surface and carving. A mod's own terrain (and the End
             // identity shortcut) keeps the separate stages below.
             worker.timings.noise += lap(&mut clock);
-            let mask = carving_mask(pos, generation, false, |origin| {
+            let mask = carving_mask(pos, carving, upgrading, |origin| {
                 self.carver_paths(worker, origin)
             })
             .map_err(stage("carvers"))?;
@@ -1776,7 +1874,7 @@ where
             }
             worker.timings.surface += lap(&mut clock);
             let carves = stages.is_none_or(|stages| stages.carvers);
-            let mask = carving_mask(pos, generation, false, |origin| {
+            let mask = carving_mask(pos, carving, upgrading, |origin| {
                 if !carves {
                     return Ok(None);
                 }
@@ -2137,6 +2235,17 @@ where
             .old_world
             .get()
             .is_some_and(|world| world.is_old_chunk(chunk.x, chunk.z))
+    }
+    fn prefetch_old_chunks(&self, chunks: &mut [ChunkPos]) {
+        if let Some(world) = self.pipeline.old_world.get() {
+            world.prefetch_old_chunks(chunks);
+        }
+    }
+    fn may_have_saved_start(&self, chunk: ChunkPos, names: &[String]) -> bool {
+        self.pipeline
+            .old_world
+            .get()
+            .is_none_or(|world| world.may_have_saved_start(chunk.x, chunk.z, names))
     }
     fn saved_starts(&self, chunk: ChunkPos) -> Vec<super::blending::SavedStart> {
         self.pipeline
@@ -2563,6 +2672,8 @@ pub struct StageTimings {
 pub(super) struct WorkerState {
     /// Set for [`GeneratorWorker::resume_proto`].
     unfilled: bool,
+    /// Set for [`GeneratorWorker::upgrade_proto`].
+    upgrade: Option<Upgrade>,
     pub(super) temperatures: Vec<BiomeTemperature>,
     terrain_context: SamplerContext,
     biome_context: SamplerContext,
@@ -2717,6 +2828,12 @@ trait SeededPipeline: Send + Sync {
         set: &str,
         keep_searching: &dyn Fn() -> bool,
     ) -> Option<Vec<ChunkPos>>;
+    fn nearest_ring_position(
+        &self,
+        worker: &mut WorkerState,
+        set: &str,
+        at: [i32; 2],
+    ) -> Option<ChunkPos>;
     /// The structures whose random-spread set may start in `chunk`, each with whether a
     /// search's start check lets it start there.
     #[cfg(test)]
@@ -2787,6 +2904,9 @@ where
             Some(_) => &None,
             None => &self.decoration,
         };
+        if region[4].terrain.is_upgrading() {
+            self.bake_beside_neighbours(region)?;
+        }
         match decoration {
             Some(decoration) => {
                 // The center's stages already selected the pass. A neighbouring chunk may
@@ -3082,6 +3202,22 @@ where
             },
             set,
             keep_searching,
+        )
+    }
+    fn nearest_ring_position(
+        &self,
+        worker: &mut WorkerState,
+        set: &str,
+        at: [i32; 2],
+    ) -> Option<ChunkPos> {
+        self.structures.as_ref()?.nearest_ring_position(
+            &mut StructureQueries {
+                pipeline: self,
+                worker,
+                valid: BTreeSet::new(),
+            },
+            set,
+            at,
         )
     }
     fn region_random(&self, center: ChunkPos) -> Box<dyn super::structure::legacy::PieceRandom> {
@@ -3964,12 +4100,7 @@ impl OverworldGenerator {
         } else if let Some(stem) = saved_stem {
             stem.clone()
         } else {
-            let preset_json: Value = serde_json::from_str(
-                data.world_presets
-                    .get(preset)
-                    .ok_or_else(|| GeneratorError::Missing("world preset", preset.to_owned()))?,
-            )?;
-            preset_json["dimensions"][dimension].clone()
+            data.preset_stem(preset, dimension)?
         };
         checked_height(&data.dimension_types, &stem["type"])?;
         match stem["generator"]["type"].as_str() {
@@ -4205,6 +4336,7 @@ impl OverworldGenerator {
             pipeline: self.pipeline.clone(),
             state: WorkerState {
                 unfilled: false,
+                upgrade: None,
                 temperatures: data
                     .temperatures
                     .iter()
@@ -4266,6 +4398,22 @@ impl GeneratorWorker {
     /// structure starts and references, with the terrain left air.
     pub fn resume_proto(&mut self, pos: ChunkPos) -> Result<ProtoChunk, GeneratorError> {
         self.state.unfilled = true;
+        self.generate_proto(pos)
+    }
+    /// [`Self::generate_proto`] for a chunk saved before the world reached below y 0: terrain
+    /// and carvers only there (`RetroGen.UPGRADE_HEIGHT_ACCESSOR`), and above it the saved noise
+    /// biomes (`RetroGen.getBiomeResolver`; `None` where the record has none this level knows).
+    /// The caller lays the saved blocks over it, then changes the old bedrock.
+    pub fn upgrade_proto(
+        &mut self,
+        pos: ChunkPos,
+        retrogen: BelowZeroRetrogen,
+        saved_biomes: Vec<[Option<BiomeId>; 64]>,
+    ) -> Result<ProtoChunk, GeneratorError> {
+        self.state.upgrade = Some(Upgrade {
+            retrogen,
+            saved_biomes,
+        });
         self.generate_proto(pos)
     }
     /// Noise/aquifer surface and its material rule, without chunks, structures or features.
@@ -4344,6 +4492,13 @@ impl GeneratorWorker {
     /// `minecraft:strongholds`), searched for now if nothing needed them yet.
     pub fn ring_positions(&mut self, set: &str) -> Option<Vec<ChunkPos>> {
         self.ring_positions_while(set, &|| true)
+    }
+
+    /// The one of [`Self::ring_positions`] nearest to block `at` (x, z), the first of them when
+    /// several are as near. Searches only those that can be it, while the rest are not known.
+    pub fn nearest_ring_position(&mut self, set: &str, at: [i32; 2]) -> Option<ChunkPos> {
+        self.pipeline
+            .nearest_ring_position(&mut self.state, set, at)
     }
 
     /// Like ring_positions, but an idle worker may stop between searches
@@ -5885,6 +6040,51 @@ mod tests {
         }
         worker.forget_structure_starts();
         assert!(has_stronghold(&mut worker));
+    }
+
+    /// An eye of ender and `/locate` find the same stronghold before the rings are known as after,
+    /// from many places in several worlds, and don't make the whole table for it.
+    #[test]
+    #[ignore = "daily"]
+    fn the_nearest_stronghold_is_the_same_before_the_rings_are_known() {
+        const SET: &str = "minecraft:strongholds";
+        let names = ["minecraft:stronghold".to_owned()];
+        for seed in [1234, 0, -77, 8675309, 4321, i64::MAX] {
+            let data = prepared_data();
+            let generator = OverworldGenerator::new(data.clone(), seed).expect("generator");
+            let mut full = generator.worker();
+            let rings = full.ring_positions(SET).expect("ring positions");
+            for at in [
+                [0, 0],
+                [-1500, 900],
+                [2600, 2600],
+                [9000, -40],
+                [-20_000, 11_000],
+            ] {
+                data.ring_cache.lock().unwrap().clear();
+                let generator = OverworldGenerator::new(data.clone(), seed).expect("generator");
+                let mut fresh = generator.worker();
+                let eye = fresh.nearest_ring_position(SET, at);
+                let first = (rings.iter()).min_by_key(|c| {
+                    super::super::structure::stronghold::ring_distance(**c, at[0], at[1])
+                });
+                assert_eq!(eye.as_ref(), first, "seed {seed} from {at:?}");
+                assert_eq!(full.nearest_ring_position(SET, at), eye);
+                let from = [at[0], 64, at[1]];
+                let found = fresh.locate(&names, from, 100);
+                assert!(found.is_some());
+                assert_eq!(
+                    found,
+                    full.locate(&names, from, 100),
+                    "seed {seed} from {at:?}"
+                );
+                let shared = data.ring_cache.lock().unwrap();
+                assert!(
+                    shared.iter().all(|r| r.1.get().is_none()),
+                    "the whole table was made"
+                );
+            }
+        }
     }
 
     /// Seed 8675309's giant ruined portal starts in chunk (-26, 23) and lies

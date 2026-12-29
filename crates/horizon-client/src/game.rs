@@ -27,6 +27,21 @@ macro_rules! world_items {
         }
     };
 }
+/// As `Game::native_tag_items`, with disjoint borrows for in-write level views.
+/// A client's gameplay items are not its server-published tag snapshot.
+macro_rules! world_tag_items {
+    ($s:ident) => {
+        if $s.options.execution_role.is_client() {
+            $s.remote.as_ref().and_then(|remote| remote.tags.as_ref())
+        } else if $s.session_lock.is_some() || $s.regions.worker {
+            // collect_region_games copies the server's published tables before
+            // marking a worker. Only the server's main game holds the lock.
+            Some(world_items!($s))
+        } else {
+            None
+        }
+    };
+}
 macro_rules! world_movement {
     ($s:ident) => {
         match (&$s.server_motion, &$s.world_tables) {
@@ -487,6 +502,7 @@ struct GameLevel<'w> {
     seed: i64,
     behaviours: &'w Behaviours,
     items: &'w Items,
+    synced_tags: Option<horizon_protocol::registry::SyncedNames<'w>>,
     /// Cooking recipes' experience, which a removed furnace pays out.
     recipes: &'w horizon_client::crafting::Recipes,
     /// Container loot tables (`unpackLootTable`).
@@ -681,6 +697,8 @@ struct FallingBlock {
     pub(super) join: horizon_client::join_seq::JoinSeq,
     /// Its entity id: from the entity counter on the server, the server's on a client.
     id: u32,
+    /// `Entity.random`, already advanced past the two UUID longs.
+    random: horizon_core::random::EntityRandom,
     state: BlockStateId,
     /// `DATA_START_POS`: spawn position used to select weighted block models.
     start_pos: BlockPos,
@@ -960,7 +978,7 @@ pub struct PackResources {
     polytone_post: Option<Arc<horizon_client::polytone_post::PolytonePost>>,
     /// The packs' Polytone custom colours (`polytone/colors.json`).
     polytone_colors: Arc<horizon_client::pack_palette::PackColors>,
-    /// Whether any active local or server resource pack overrides or filters leaf assets.
+    /// Whether any active local or server resource pack prevents leaf culling.
     pub(crate) packs_override_leaves: bool,
 }
 
@@ -1329,6 +1347,9 @@ struct Game<'a> {
     selected: usize,
     carried: Option<ItemStack>,
     craft_grid: Vec<Option<ItemStack>>,
+    /// What the local player's inventory menu holds in its 2x2 while an open crafting table has
+    /// `craft_grid`: `Player.inventoryMenu` keeps its own grid behind another menu.
+    parked_inventory_grid: [Option<ItemStack>; 4],
     craft_size: usize,
     /// The crafting table the 3x3 grid belongs to (`CraftingMenu.access`).
     craft_table: Option<[i32; 3]>,
@@ -1568,6 +1589,8 @@ struct Game<'a> {
     hud_layers_drawn: horizon_client::gui_layers::LayerBounds,
     /// The mod block entities' view distances, asked of the parts once (`native_block_entity_draw`).
     mod_view_distances: std::cell::OnceCell<native_block_entity_draw::ViewDistances>,
+    /// Per-state pre/post subscriptions for vanilla block entity renderers.
+    mod_block_draws: std::cell::OnceCell<Option<Arc<[u8]>>>,
     /// `item_level` for one frame, game time, day time and dimension.
     item_level_cache: std::cell::RefCell<
         Option<(
@@ -1840,6 +1863,9 @@ struct Game<'a> {
     orb_grid: item_entities::OrbGrid,
     xp_delay: u32,
     ordered: ordered_tick::OrderedTicks,
+    /// The current server level's dispatches, including entities gone by the dump walk.
+    #[cfg(feature = "state-digest")]
+    state_dispatch: Option<RefCell<Vec<serde_json::Value>>>,
     level_up_sound: horizon_client::entities::LevelUpSound,
     /// The arm swing (`LivingEntity.SwingState`) and how many swings started.
     swing: horizon_client::first_person::SwingState,
@@ -3054,16 +3080,11 @@ impl Game<'_> {
     fn clip_ray(&self, origin: [f64; 3], dir: [f64; 3], reach: f64) -> Option<Hit> {
         self.clip_ray_fluids(origin, dir, reach, false)
     }
-    /// `LocalPlayer.moveTowardsClosestSpace` at the body's four corners
-    /// (aiStep, unless a spectator or a passenger): a corner inside a
-    /// suffocating block sets a 0.1 speed towards the nearest side that is
-    /// free, on that side's axis; a later corner overwrites an earlier one.
-    /// Suffocating is a full collision cube that is also a full render cube,
-    /// as `in_wall` has it.
-    fn closest_space_nudge(&self) -> [Option<f64>; 2] {
+    /// Skip the shared push-out query for spectators and passengers.
+    fn closest_space_nudge(&self, mod_boxes: &[Aabb]) -> [Option<f64>; 2] {
         match self.player.as_ref() {
             Some(p) if !p.spectator && self.riding.is_none() => {
-                closest_space_nudge(p, &self.world, self.mob_suffocation())
+                closest_space_nudge(p, &self.world, self.mob_suffocation(), mod_boxes)
             }
             _ => [None; 2],
         }
@@ -3075,7 +3096,7 @@ impl Game<'_> {
     /// (PowderSnowBlock.canEntityWalkOnPowderSnow), freeze-immune wear
     /// (LivingEntity.canFreeze), the dimension's FAST_LAVA, the sleeping
     /// pose and blindness (Player.isMobilityRestricted, which stops a sprint).
-    pub(crate) fn sync_player_body(&mut self) {
+    pub(crate) fn sync_player_body(&mut self, mod_boxes: &[Aabb]) {
         let glider = self.glider_worn();
         let sleeping = self.sleeping.is_some();
         let item_in_use = self
@@ -3097,7 +3118,7 @@ impl Game<'_> {
         let freeze_immune = self.wears_freeze_immune();
         let burn_immune = self.wears_burn_from_stepping_immunity();
         let breathes_under_water = self.player_breathes_under_water();
-        let nudge = self.closest_space_nudge();
+        let nudge = self.closest_space_nudge(mod_boxes);
         let fast_lava = self.dimension_type().fast_lava;
         let blind = self.potions.effects.get("blindness").is_some();
         let Some(player) = self.player.as_mut() else {
@@ -3763,6 +3784,13 @@ impl Game<'_> {
             seed: self.level.seed,
             behaviours: self.res.behaviours(),
             items: world_items!(self),
+            synced_tags: self
+                .remote
+                .as_ref()
+                .map(|r| horizon_protocol::registry::SyncedNames {
+                    builtin: &r.builtin,
+                    dynamic: &r.registries,
+                }),
             recipes: world_recipes!(self),
             // A client rolls no loot (LootTable.getRandomItems needs a
             // ServerLevel): it doesn't load the tables on its game thread.
@@ -3779,6 +3807,7 @@ impl Game<'_> {
                 facts: self.res.facts(),
                 behaviours: self.res.behaviours(),
                 items: world_items!(self),
+                tag_items: world_tag_items!(self),
                 motion: self.motion,
                 collision: self.collision,
                 suffocation: match &self.world_tables {
@@ -4138,6 +4167,11 @@ impl Game<'_> {
         self.world.moving_piston_fallback = fallback;
         self.world.moving_pistons = current;
     }
+    /// The food effect of one slice, shared by the server and the predicting client.
+    fn eat_cake_slice(food: &mut horizon_world::food::FoodData) {
+        food.eat(2, 0.1);
+    }
+
     /// Side effects reported by the behaviour library, in vanilla order.
     fn process_level_events(&mut self) -> Result<()> {
         // Blasts a level write queued go off first, as `LevelRef::explode` sets them off
@@ -4620,30 +4654,7 @@ impl Game<'_> {
                         f64::from(pos.y),
                         f64::from(pos.z) + 0.5,
                     );
-                    self.next_entity += 1;
-                    self.falling.push(Box::new(FallingBlock {
-                        attachment_lifetime: Default::default(),
-                        rotation: [0.0, 0.0],
-                        join: Default::default(),
-                        id: self.next_entity,
-                        state,
-                        start_pos: pos,
-                        position: p,
-                        previous: p,
-                        velocity: Vec3::ZERO,
-                        age: 0,
-                        no_gravity: false,
-                        portal: Default::default(),
-                        drop_item: true,
-                        fall_distance: 0.0,
-                        on_ground: false,
-                        support: Default::default(),
-                        stuck: Vec3::ZERO,
-                        touched_water: false,
-                        damage,
-                        saved: None,
-                        size_answer: None,
-                    }));
+                    self.add_falling_block(state, pos, p, Vec3::ZERO, damage, true);
                 }
                 LevelEvent::Player { pos, effect, .. } => match effect {
                     PlayerEffect::OpenMenu => self.open_block_effect_menu([pos.x, pos.y, pos.z]),
@@ -4660,12 +4671,9 @@ impl Game<'_> {
                     // Popped as the behaviour emits it (GameLevel::emit).
                     PlayerEffect::DropItem(_) => {}
                     PlayerEffect::EatCake => {
-                        // CakeBlock.eat
                         self.award_custom_stat("eat_cake_slice", 1);
-                        if let Some(p) = self.player.as_mut() {
-                            let food = &mut p.health.food;
-                            food.food = (food.food + 2).min(20);
-                            food.saturation = (food.saturation + 0.4).min(food.food as f32);
+                        if let Some(player) = self.player.as_mut() {
+                            Self::eat_cake_slice(&mut player.health.food);
                         }
                     }
                     PlayerEffect::RespawnAnchor => {
@@ -4674,6 +4682,26 @@ impl Game<'_> {
                     PlayerEffect::InteractLoot(_) => {}
                 },
                 LevelEvent::PrimeTnt { pos, rot } => self.prime_tnt_event(pos, rot),
+                LevelEvent::BlockEvent {
+                    pos,
+                    state,
+                    kind: "feature_block_entity",
+                } => {
+                    let key = (pos.x, pos.y, pos.z);
+                    // A later edit may have removed the entity before this event drained.
+                    if self.world.block_entities.contains_key(&key)
+                        && self
+                            .res
+                            .facts()
+                            .get(self.world.block(pos.x, pos.y, pos.z))
+                            .name
+                            == self.res.facts().get(state).name
+                    {
+                        self.update_spawner_display(key);
+                        self.block_entity_updated(key);
+                        self.container_changed(key);
+                    }
+                }
                 LevelEvent::BlockEvent {
                     pos,
                     state,
@@ -4924,8 +4952,7 @@ impl Game<'_> {
             return;
         }
         if &*name == "minecraft:crafting_table" {
-            self.craft_size = 3;
-            self.craft_table = Some(pos);
+            self.use_table_grid(pos);
         } else if &*name == "minecraft:ender_chest" {
             self.open_ender_chest(key);
             // EnderChestBlock.useWithoutItem
@@ -5930,6 +5957,41 @@ impl Game<'_> {
         }
     }
 
+    /// The crafting table at `pos` opens: its 3x3 takes `craft_grid`, and the local player's 2x2
+    /// waits in `parked_inventory_grid` until `close_container`.
+    fn use_table_grid(&mut self, pos: [i32; 3]) {
+        if self.craft_size == 2 && self.lan_acting.is_none() && self.remote.is_none() {
+            self.craft_grid[..4].swap_with_slice(&mut self.parked_inventory_grid);
+        }
+        self.craft_size = 3;
+        self.craft_table = Some(pos);
+    }
+
+    /// The cursor and the crafting grid go back to the acting player's inventory, or to the ground
+    /// when it is full (`AbstractContainerMenu.removed`, `clearContainer`).
+    fn return_menu_items(&mut self) {
+        let mut returned: Vec<ItemStack> = self.carried.take().into_iter().collect();
+        returned.extend(self.craft_grid.iter_mut().filter_map(Option::take));
+        for stack in returned {
+            if let Some(rest) = self.add_stack_to_inventory(stack)
+                && let Some(eye) = self.eye_position()
+            {
+                // AbstractContainerMenu.dropOrPlaceInInventory: `drop(stack, false)`.
+                self.throw_from_eyes(rest, eye, false, false);
+            }
+        }
+    }
+
+    /// `return_menu_items`; behind a crafting table, the local player's 2x2 comes back.
+    fn leave_grid(&mut self) {
+        self.return_menu_items();
+        if self.craft_size == 3 && self.lan_acting.is_none() {
+            self.craft_grid[..4].swap_with_slice(&mut self.parked_inventory_grid);
+        }
+        self.craft_size = 2;
+        self.craft_table = None;
+    }
+
     pub(super) fn close_container(&mut self) {
         // `Gui.setScreen` clears the old screen's focus before it goes: the
         // key that closed the container (Tab bound to the inventory) has
@@ -5943,18 +6005,7 @@ impl Game<'_> {
         if self.remote.is_some() {
             return self.remote_close_container();
         }
-        let mut returned: Vec<ItemStack> = self.carried.take().into_iter().collect();
-        returned.extend(self.craft_grid.iter_mut().filter_map(Option::take));
-        for stack in returned {
-            if let Some(rest) = self.add_stack_to_inventory(stack)
-                && let Some(eye) = self.eye_position()
-            {
-                // AbstractContainerMenu.dropOrPlaceInInventory: `drop(stack, false)`.
-                self.throw_from_eyes(rest, eye, false, false);
-            }
-        }
-        self.craft_size = 2;
-        self.craft_table = None;
+        self.leave_grid();
         self.open_container_slots = None;
         if let Some(key) = self.container.take() {
             // A cart's or chest boat's items go back to it.
@@ -6129,7 +6180,6 @@ impl Game<'_> {
         // What crates draw around players: first person, see-through (game/player_hooks.rs).
         self.players_after_geometry(camera, alpha, &mut out);
         self.block_item_display_geometry(camera, alpha, &mut out);
-        self.general_entity_geometry(camera, alpha, &mut out);
         self.bolt_render_hooks(camera, alpha as f32, &mut out);
         laps.lap("eg_entities");
         let mut see_through = std::mem::take(&mut self.see_through_vertices);
@@ -6158,9 +6208,9 @@ impl Game<'_> {
                 .view_frustum
                 .as_ref()
                 .filter(|_| self.pack_ids.is_none() && self.native_shaders.picked.is_empty());
-            for (pos, radius, strength) in casters {
+            for caster in casters {
                 if let Some(view) = shadow_view
-                    && !horizon_client::shadows::in_view(view, camera, pos, radius, strength)
+                    && !horizon_client::shadows::in_view(view, camera, &caster)
                 {
                     continue;
                 }
@@ -6178,9 +6228,7 @@ impl Game<'_> {
                     },
                     sprite,
                     camera,
-                    pos,
-                    radius,
-                    strength,
+                    &caster,
                     ambient,
                     darken,
                     &mut out,
@@ -6264,6 +6312,7 @@ impl Game<'_> {
                 !self.block_entity_occluded(bounds)
             };
             let anim = |p: [i32; 3], kind| self.block_anim_for(p, kind, alpha as f32);
+            let draws = self.world_block_draws(camera, alpha as f32, &cracks);
             let scene = BlockEntityScene {
                 camera,
                 spyglass_outline: self.camera_type.is_first_person() && self.scoping(),
@@ -6291,6 +6340,9 @@ impl Game<'_> {
                 ),
                 font: Some(&self.gui.atlas.font),
                 dynamic_visible: Some(&dynamic_visible),
+                submission: draws
+                    .as_ref()
+                    .map(|draw| draw as &dyn horizon_client::block_entity_render::Submission),
                 simple_from: self.settings.horizon.simple_distant_decorations,
             };
             let block_entity_cache = CacheOptions {
@@ -7158,6 +7210,7 @@ impl Game<'_> {
         self.item_activation.reset();
         self.kept_block_entities.get_mut().clear();
         self.mod_view_distances.take();
+        self.mod_block_draws.take();
         self.bosses = Default::default();
         // The window's streaming keeps the world's generator (and the shared
         // worldgen bundle) alive; the empty generator lets them go (#19332).
@@ -8217,10 +8270,6 @@ impl Game<'_> {
             return Err("the graphics device was lost again after recovery".into());
         }
         self.last_device_recovery = Some(now);
-        let window = self
-            .window
-            .clone()
-            .ok_or("no window for graphics recovery")?;
         log::warn!("Horizon: rebuilding the renderer after graphics device loss");
         // Drop the old surface and device before opening another on this window.
         let mut old = self
@@ -8255,7 +8304,8 @@ impl Game<'_> {
             Renderer::graphics_api,
             |api| {
                 build_renderer(
-                    window.clone(),
+                    self.render_target()
+                        .ok_or("no target for graphics recovery")?,
                     self.options.offscreen,
                     &self.pack,
                     &self.gui,
@@ -9405,6 +9455,9 @@ impl Game<'_> {
             camera.y.floor() as i32,
             camera.z.floor() as i32,
         ];
+        // LevelRenderer.compileSections uses the positioned camera, including a
+        // spectator's view and third-person pullback, to identify nearby edits.
+        self.flush_immediate_meshes(Some(block));
         // The camera inside an opaque block sees nothing through it: disable.
         let cave_culling = self.settings.horizon.cave_culling
             && !self
@@ -10429,7 +10482,16 @@ impl Game<'_> {
     /// shortcut, a special case) never reaches a controller. If a player could want it on one, give
     /// it a handler both can call and a `gamepad::Route` (screenshot and fullscreen do this). A
     /// screen's own raw keys, text and mods' key hooks stay raw on purpose.
-    fn handle_window_event_inner(&mut self, event_loop: &dyn EventLoopCtl, mut event: WindowEvent) {
+    fn handle_window_event_inner(&mut self, event_loop: &dyn EventLoopCtl, event: WindowEvent) {
+        self.dispatch_window_event(event_loop, event, input_trace::InputOrigin::User);
+    }
+
+    fn dispatch_window_event(
+        &mut self,
+        event_loop: &dyn EventLoopCtl,
+        mut event: WindowEvent,
+        origin: input_trace::InputOrigin,
+    ) {
         let pressed = match &event {
             WindowEvent::KeyboardInput { event, .. } => {
                 event.state == ElementState::Pressed && !event.repeat
@@ -10733,6 +10795,9 @@ impl Game<'_> {
                     }
                 }
                 WindowEvent::RedrawRequested => {
+                    if let Some(timing) = &mut self.profile.perf.redraw {
+                        timing.skip("closing_save");
+                    }
                     if let Err(error) = self.render_closing_save() {
                         self.error = Some(error.into());
                         self.exit_on_error(event_loop);
@@ -10911,6 +10976,12 @@ impl Game<'_> {
                     );
                 }
                 if canceled {
+                    self.note_button_cancel(
+                        origin,
+                        "screen_mouse_button_pre",
+                        button,
+                        *state == ElementState::Pressed,
+                    );
                     return Ok(());
                 }
                 mouse_post = Some(native_hooks::ScreenMousePost::Button {
@@ -11433,13 +11504,18 @@ impl Game<'_> {
                             if pressed {
                                 self.shader_pack_key_press(&input);
                             }
+                            let source = if origin == input_trace::InputOrigin::Agent {
+                                Source::Agent
+                            } else {
+                                Source::Keyboard
+                            };
                             for mapped in self.settings.keys.translate_mouse_all(button) {
                                 match mapped {
                                     Err(b)
                                         if !self.shared_default_acts(b, Some(input.as_str())) => {}
-                                    Err(b) => self.mouse_mapping(b, pressed, Source::Keyboard)?,
+                                    Err(b) => self.mouse_mapping(b, pressed, source)?,
                                     Ok(k) => {
-                                        self.mapped_key(k, pressed, false, k, Source::Keyboard)?;
+                                        self.mapped_key(k, pressed, false, k, source)?;
                                     }
                                 }
                             }
@@ -11742,100 +11818,29 @@ impl Game<'_> {
                             self.title_shortcut(shortcut);
                             return Ok(());
                         }
-                        // `TabNavigationBar.keyPressed` comes before the open
-                        // tab's own widgets: Ctrl plus a digit or Tab picks a
-                        // tab instead of reaching them.
-                        if let PhysicalKey::Code(key) = event.physical_key {
-                            let ctrl = self.has_control_down_with_quirk();
-                            let shift = self.has_shift_down();
-                            let tab = self
-                                .title
-                                .as_mut()
-                                .and_then(|t| t.tab_bar_key(key, ctrl, shift));
-                            if let Some(sound) = tab {
-                                if sound {
-                                    self.audio.play_button_click();
-                                }
-                                return Ok(());
-                            }
-                        }
-                        let (w, h) = self.gui_size();
-                        match event.physical_key {
-                            // `WorldListEntry.keyPressed`: Space joins too, with the button click sound.
-                            PhysicalKey::Code(
-                                code @ (KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space),
-                            ) if code != KeyCode::Space
-                                || self.title.as_mut().is_some_and(|t| {
-                                    !t.has_caret_field()
-                                        && (t.list_focused()
-                                            || t.focused_button.is_some()
-                                            || t.player_action_focused())
-                                }) =>
-                            {
-                                let (action, sound) = self
-                                    .title
-                                    .as_mut()
-                                    .map_or((Action::None, false), |t| t.confirm_key_size((w, h)));
-                                self.save_title_options();
-                                if sound {
-                                    self.audio.play_button_click();
-                                }
-                                self.title_action(event_loop, action)?;
-                            }
-                            PhysicalKey::Code(
-                                key @ (KeyCode::Backspace
-                                | KeyCode::Delete
-                                | KeyCode::ArrowLeft
-                                | KeyCode::ArrowRight
-                                | KeyCode::Home
-                                | KeyCode::End),
-                            ) if self.title.as_mut().is_some_and(|t| t.has_caret_field()) => {
-                                self.title_caret_key(key);
-                            }
-                            PhysicalKey::Code(
-                                key @ (KeyCode::ArrowLeft
-                                | KeyCode::ArrowRight
-                                | KeyCode::ArrowUp
-                                | KeyCode::ArrowDown),
-                            ) => {
-                                let shift = self.has_shift_down();
-                                if let Some(t) = self.title.as_mut() {
-                                    t.arrow_key(key, (w, h), shift);
-                                }
-                            }
-                            PhysicalKey::Code(key)
-                                if self
-                                    .title
-                                    .as_mut()
-                                    .is_some_and(|t| t.page_missing_mods(key, (w, h))) => {}
-                            PhysicalKey::Code(KeyCode::Backspace) => self.title_edit(None, true),
-                            PhysicalKey::Code(KeyCode::Tab) => {
-                                let shift = self.has_shift_down();
-                                if let Some(t) = self.title.as_mut() {
-                                    t.tab_dir(shift, (w, h));
-                                }
-                            }
-                            PhysicalKey::Code(KeyCode::Escape) => {
-                                if let Some(t) = self.title.as_mut() {
-                                    t.escape();
-                                    self.reopen_data_packs(event_loop)?;
-                                }
-                                self.save_title_options();
-                            }
-                            PhysicalKey::Code(KeyCode::F5) => {
-                                if let Some(t) = self.title.as_mut() {
-                                    t.refresh_servers();
-                                }
-                            }
-                            _ => self.title_edit(event.text.as_deref(), false),
-                        }
+                        self.dispatch_title_press(
+                            event_loop,
+                            event.physical_key,
+                            event.text.as_deref(),
+                        )?;
                     }
                 }
                 WindowEvent::RedrawRequested => {
+                    if let Some(timing) = &mut self.profile.perf.redraw {
+                        timing.skip(if self.export.is_some() {
+                            "export"
+                        } else {
+                            "frame_error"
+                        });
+                    }
                     horizon_client::spans::time("recover_device", || self.recover_device())?;
                     self.observe_fullscreen();
                     self.sync_ime();
                     let now = Instant::now();
+                    let pointer =
+                        self.profile.perf.redraw.as_ref().map(|_| {
+                            (self.os_pointer_visible(), self.captured, self.pad_in_menu())
+                        });
                     horizon_threads::work::tick_start();
                     // The simulation delta: every pass advances `previous`, so ticking,
                     // camera and animations see the whole wall time even when a pass
@@ -11927,7 +11932,6 @@ impl Game<'_> {
                         self.tick_world_icon();
                     }
                     let ticked = Instant::now();
-                    self.flush_immediate_meshes();
                     let context = (!exporting).then(|| self.frame_context());
                     let framerate_limit = if let Some(context) = context {
                         self.framerate_limit_and_cap(context)
@@ -11939,11 +11943,27 @@ impl Game<'_> {
                         self.shader_overlay_frame = false;
                         self.export.is_some() && self.export_draw()
                     } else if self.skips_render(framerate_limit.value) {
+                        if let Some(timing) = &mut self.profile.perf.redraw {
+                            timing.skip("mod_frame_limit");
+                        }
                         self.slowdown.mod_skipped();
                         false
                     } else {
-                        self.render_and_flip(elapsed)?
+                        let drawn = self.render_and_flip(elapsed)?;
+                        if !drawn && let Some(timing) = &mut self.profile.perf.redraw {
+                            timing.skip(match &self.renderer {
+                                None => "no_renderer",
+                                Some(r) if r.device_lost() => "device_lost",
+                                Some(r) => r.not_drawn().map_or("no_draw", |why| why.as_str()),
+                            });
+                        }
+                        drawn
                     };
+                    // Even when the world pass was skipped, finish the player's
+                    // edits before the next update hands them to the workers.
+                    if !self.world.immediate_sections.is_empty() {
+                        self.flush_immediate_meshes(None);
+                    }
                     if !exporting || rendered {
                         self.native_frame_end()?;
                     }
@@ -11963,6 +11983,18 @@ impl Game<'_> {
                         self.last_presented.on_skipped(refused);
                         None
                     };
+                    if rendered
+                        && let Some((visible, grabbed, menu)) = pointer
+                        && let Some(timing) = &mut self.profile.perf.redraw
+                    {
+                        timing.presented(
+                            now,
+                            visible,
+                            grabbed,
+                            menu,
+                            !exporting && presented_elapsed.is_some(),
+                        );
+                    }
                     // The frame's spans, taken every frame they are recorded so they never
                     // pile up: the slow-frame line's.
                     let frame_spans = if horizon_client::spans::recording_here() {
@@ -12179,6 +12211,102 @@ impl Game<'_> {
         }
     }
 
+    /// Title navigation after any edit shortcut, shared with the virtual keyboard.
+    fn dispatch_title_press(
+        &mut self,
+        event_loop: &dyn EventLoopCtl,
+        physical_key: PhysicalKey,
+        text: Option<&str>,
+    ) -> Result<()> {
+        // `TabNavigationBar.keyPressed` comes before the open
+        // tab's own widgets: Ctrl plus a digit or Tab picks a
+        // tab instead of reaching them.
+        if let PhysicalKey::Code(key) = physical_key {
+            let ctrl = self.has_control_down_with_quirk();
+            let shift = self.has_shift_down();
+            let tab = self
+                .title
+                .as_mut()
+                .and_then(|t| t.tab_bar_key(key, ctrl, shift));
+            if let Some(sound) = tab {
+                if sound {
+                    self.audio.play_button_click();
+                }
+                return Ok(());
+            }
+        }
+        let (w, h) = self.gui_size();
+        match physical_key {
+            // `WorldListEntry.keyPressed`: Space joins too, with the button click sound.
+            PhysicalKey::Code(code @ (KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space))
+                if code != KeyCode::Space
+                    || self.title.as_mut().is_some_and(|t| {
+                        !t.has_caret_field()
+                            && (t.list_focused()
+                                || t.focused_button.is_some()
+                                || t.player_action_focused())
+                    }) =>
+            {
+                let (action, sound) = self
+                    .title
+                    .as_mut()
+                    .map_or((Action::None, false), |t| t.confirm_key_size((w, h)));
+                self.save_title_options();
+                if sound {
+                    self.audio.play_button_click();
+                }
+                self.title_action(event_loop, action)?;
+            }
+            PhysicalKey::Code(
+                key @ (KeyCode::Backspace
+                | KeyCode::Delete
+                | KeyCode::ArrowLeft
+                | KeyCode::ArrowRight
+                | KeyCode::Home
+                | KeyCode::End),
+            ) if self.title.as_mut().is_some_and(|t| t.has_caret_field()) => {
+                self.title_caret_key(key);
+            }
+            PhysicalKey::Code(
+                key @ (KeyCode::ArrowLeft
+                | KeyCode::ArrowRight
+                | KeyCode::ArrowUp
+                | KeyCode::ArrowDown),
+            ) => {
+                let shift = self.has_shift_down();
+                if let Some(t) = self.title.as_mut() {
+                    t.arrow_key(key, (w, h), shift);
+                }
+            }
+            PhysicalKey::Code(key)
+                if self
+                    .title
+                    .as_mut()
+                    .is_some_and(|t| t.page_missing_mods(key, (w, h))) => {}
+            PhysicalKey::Code(KeyCode::Backspace) => self.title_edit(None, true),
+            PhysicalKey::Code(KeyCode::Tab) => {
+                let shift = self.has_shift_down();
+                if let Some(t) = self.title.as_mut() {
+                    t.tab_dir(shift, (w, h));
+                }
+            }
+            PhysicalKey::Code(KeyCode::Escape) => {
+                if let Some(t) = self.title.as_mut() {
+                    t.escape();
+                    self.reopen_data_packs(event_loop)?;
+                }
+                self.save_title_options();
+            }
+            PhysicalKey::Code(KeyCode::F5) => {
+                if let Some(t) = self.title.as_mut() {
+                    t.refresh_servers();
+                }
+            }
+            _ => self.title_edit(text, false),
+        }
+        Ok(())
+    }
+
     /// Dispatch a window key left by the screen-specific handlers. Return true
     /// when the title needs the full event for text and edit shortcuts. A release
     /// over the title is consumed without reaching the mappings.
@@ -12204,6 +12332,12 @@ impl Game<'_> {
             return Ok(false);
         }
         if self.key_press_canceled(key, pressed, repeat) {
+            if self.options.agent_session.is_some() {
+                self.events.note(self.ticks, serde_json::json!({
+                    "event":"input-canceled", "hook":"key_mapping_pre",
+                    "key":horizon_client::keybinds::key_name(key), "input_seq":self.input_trace.events(), "frame":self.frames
+                }));
+            }
             return Ok(false);
         }
         self.native_panel_key_event(key, pressed, repeat);
@@ -12334,6 +12468,7 @@ impl<'a> Game<'a> {
         let inventory = vec![None; 36];
         let now = Instant::now();
         let (look, role) = (options.look, options.execution_role);
+        let isolated_desktop = options.agent_session.is_some();
         let slow_frame_ms = options
             .spikes
             .unwrap_or(horizon_client::client_perf::SLOW_FRAME_MS);
@@ -12420,6 +12555,7 @@ impl<'a> Game<'a> {
             selected: 0,
             carried: None,
             craft_grid: vec![None; 9],
+            parked_inventory_grid: Default::default(),
             craft_size: 2,
             craft_table: None,
             inv_drag: None,
@@ -12525,7 +12661,11 @@ impl<'a> Game<'a> {
             pad: Default::default(),
             touch_play: Default::default(),
             touch_menu: Default::default(),
-            input_source: play_input::input_source(role),
+            input_source: if isolated_desktop {
+                None
+            } else {
+                play_input::input_source(role)
+            },
             frames: 0,
             framerate_limit_answer: None,
             glint_frame: Default::default(),
@@ -12546,6 +12686,7 @@ impl<'a> Game<'a> {
             hud_pass: Default::default(),
             hud_layers_drawn: Default::default(),
             mod_view_distances: Default::default(),
+            mod_block_draws: Default::default(),
             item_level_cache: Default::default(),
             world_frames: 0,
             shader_overlay_frame: false,
@@ -12673,6 +12814,8 @@ impl<'a> Game<'a> {
             orb_grid: Default::default(),
             xp_delay: 0,
             ordered: Default::default(),
+            #[cfg(feature = "state-digest")]
+            state_dispatch: None,
             level_up_sound: Default::default(),
             swing: Default::default(),
             swings_started: 0,
@@ -12984,7 +13127,7 @@ impl<'a> Game<'a> {
             focus_screen: 0,
             previous_mode: None,
             gamemode_switcher: None,
-            clipboard: Default::default(),
+            clipboard: horizon_client::clipboard::SystemClipboard::for_session(isolated_desktop),
             user_input: Default::default(),
             text_selection: Default::default(),
             saved_for_exit: false,
@@ -13346,7 +13489,7 @@ pub(crate) fn run_with(
         early_settings.save(&Game::options_path());
     }
     // Minecraft's constructor opens the narrator; a server has none.
-    if options.execution_role.is_client() {
+    if options.execution_role.is_client() && options.agent_session.is_none() {
         narrator::start(&early_settings);
     }
     // Someone is playing: the anonymous ping behind the launcher's "N playing now", and the
@@ -13407,7 +13550,7 @@ pub(crate) fn run_with(
     })?;
     let gui = loaded.gui.ok_or("missing menu bundle")?;
     options.resources = loaded.root.clone();
-    let audio = if !options.execution_role.is_client() || options.headless {
+    let audio = if !options.execution_role.is_client() || options.windowless() {
         Audio::silent(&loaded.pack.source)
     } else {
         Audio::with_device(

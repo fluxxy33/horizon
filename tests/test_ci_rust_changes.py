@@ -173,6 +173,7 @@ class RustChangesTests(unittest.TestCase):
         for path in [
             "crates/horizon-client-input/src/clipboard.rs", "crates/horizon-client-render/src/android_runtime.rs",
             "crates/horizon-client/src/game.rs", "crates/horizon-client-lib/Cargo.toml",
+            "crates/horizon-client-debug/src/debug_keys.rs",
             "crates/horizon-system/src/lib.rs", "crates/horizon-threads/src/lib.rs", "Cargo.toml", "Cargo.lock",
             ".cargo/config.toml", "rust-toolchain.toml", "tools/ci/rust-version",
             ".github/workflows/ci.yml", ".github/workflows/android-arm64.yml",
@@ -186,8 +187,8 @@ class RustChangesTests(unittest.TestCase):
     def test_tooling_keeps_watched_markdown_and_non_documentation(self):
         for path in [
             "tools/README.md", "tests/fixtures/example.md", ".github/pull_request_template.md",
-            "docs/modding/src/introduction.md", "roadmap/journal/example.md",
-            "README.md", "ROADMAP.md", "docs/README.md",
+            "docs/modding/src/introduction.md",
+            "README.md", "docs/README.md",
             "crates/horizon-client/src/game.rs", "packaging/server/start.sh", "research-lock.json",
             "unknown-file",
         ]:

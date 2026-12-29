@@ -688,7 +688,6 @@ impl Game<'_> {
                         r.level_player_names.remove(&id);
                         r.level_player_textures.remove(&id);
                         r.attachments.remove(&Holder::Entity(id as u32));
-                        r.general_entities.remove(id);
                     }
                 }
                 self.remove_entities(&p.ids);
@@ -1717,6 +1716,8 @@ impl Game<'_> {
                     if revived {
                         r.death_message = None;
                     }
+                    // A later block acknowledgement must never undo SetHealth.
+                    r.cake_prediction = None;
                     r.health = (p.health, p.food, p.saturation);
                     r.own_synced.health = true;
                     std::mem::replace(&mut r.flash_on_set_health, true)
@@ -2425,9 +2426,7 @@ impl Game<'_> {
                     ),
                     _ => "sidebar".to_owned(),
                 };
-                let board = &mut self.score.board;
-                let objective = board.objective(&p.objective).map(|o| o.name.clone());
-                board.set_display_objective(&slot, objective.as_deref());
+                self.score.receive_display_objective(slot, p.objective);
             }
             C::SetScore(p) => {
                 let board = &mut self.score.board;

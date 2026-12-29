@@ -85,7 +85,7 @@ pub(super) use hit::CartHit;
 pub(in crate::game) use horizon_gameplay::minecarts::*;
 impl Game<'_> {
     /// `getCurrentBlockPosOrRailBelow`.
-    fn rail_block(&self, p: Vec3) -> [i32; 3] {
+    pub(super) fn rail_block(&self, p: Vec3) -> [i32; 3] {
         let (x, y, z) = (p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32);
         let below = if self.minecart_improvements() {
             (p.y - 0.1 - f64::from(1.0e-5_f32)).floor() as i32
@@ -930,6 +930,9 @@ impl Game<'_> {
         slot: usize,
         index: &mut CartIndex,
     ) -> bool {
+        // A player-driven cart reaches this from the rider's turn and skips the cart batch.
+        #[cfg(feature = "state-digest")]
+        self.trace_dispatch(c, false);
         #[cfg(not(test))]
         let cache_enabled = true;
         #[cfg(test)]
@@ -941,8 +944,6 @@ impl Game<'_> {
         }
 
         c.tick_count += 1;
-        // The tick-end lava pass reads this after the tick clears the flag.
-        c.first_tick_now = c.first_tick;
         c.last_tick = Some(self.ticks);
         c.previous = c.position;
         c.previous_yaw = c.yaw;
@@ -1017,13 +1018,16 @@ impl Game<'_> {
             self.push_from_ticked_cart(c, slot, index);
         }
         // AbstractMinecart.tick: updateFluidInteraction, a stream pushes the cart.
-        c.in_water = c
-            .push_by_fluid(&self.world, &self.res.motion().fluids, &self.loop_context)
-            .0
-            > 0.0;
-        // updateFluidInteraction: being in water resets the fall distance.
-        if c.in_water {
-            c.fall_distance = 0.0;
+        let (water, lava) =
+            c.push_by_fluid(&self.world, &self.res.motion().fluids, &self.loop_context);
+        c.in_water = water > 0.0;
+        c.in_lava = lava > 0.0;
+        c.touched_water = false;
+        // AbstractMinecart.tick uses the refreshed sample for its own hurt
+        // and halving, including on the cart's very first tick.
+        if c.in_lava {
+            c.fall_distance *= 0.5;
+            c.lava_hits += 1;
         }
         // Entity.move: water (WaterFluid.entityInside) and rain put a burning
         // entity out. (Powder snow and a water cauldron do too; not here yet.)
@@ -1814,49 +1818,36 @@ impl Game<'_> {
                     horizon_threads::work::set_entity(horizon_threads::work::entity_id(
                         self.carts[i].kind.id(),
                     ));
-                    // `Entity.isInLava` is false while `firstTick` stands.
-                    // The tick recorded whether it was the cart's first
-                    // (`first_tick_now`), on the server and rider paths
-                    // alike, before clearing the flag itself.
-                    let first_tick = self.carts[i].first_tick_now;
                     self.cart_fire_tick(id, i);
                     self.cart_cactus_tick(id, i);
                     self.cart_rider_falls(id, i);
-                    self.cart_lava_tick(id, i, first_tick);
+                    self.cart_lava_tick(id, i);
                 }
             }
         }
         horizon_threads::work::clear_work();
     }
-    /// `lavaHurt` twice a tick in lava: from `LavaFluid.entityInside` in the
-    /// behaviour's `applyEffectsFromBlocks`, then from `AbstractMinecart.tick`'s
-    /// own `isInLava`. The second breaks the cart, or primes a TNT minecart
-    /// (`MinecartTNT.destroy` for a fire source). A cart has no `baseTick`,
-    /// so the fire `lavaIgnite` lights never burns it. On the cart's first
-    /// tick `isInLava` is false (`Entity.firstTick`): no second hurt, and no
-    /// halving of the fall distance the tick's branch does after its hurt.
-    fn cart_lava_tick(&mut self, id: u32, slot: usize, first_tick: bool) {
+    /// `LavaFluid.entityInside` and cauldrons can each queue a hurt per
+    /// block per pass. The cart's own tick adds another when immersed.
+    /// Apply them once the cart is stored, stopping when a hurt breaks it.
+    fn cart_lava_tick(&mut self, id: u32, slot: usize) {
         let Some(i) = cart_at(&self.carts, id, slot) else {
             return;
         };
-        // Cauldrons queue a hurt per block and pass, even on the first
-        // tick. Only actual fluid gets the extra isInLava hurt and fall reset.
-        let hits = self.carts[i].lava_cauldron_hits;
-        if hits != 0 {
-            self.carts.update(i, |c| c.lava_cauldron_hits = 0);
-            self.ignite_cart(id, i, 300);
-            let c = &self.carts[i];
-            if c.in_water || self.in_rain(c.position, c.position.y + HEIGHT) {
-                self.clear_cart_fire(id);
-            }
+        let hits = self.carts[i].lava_hits;
+        if hits == 0 {
+            return;
         }
-        for pass in 0..hits + if first_tick { 1 } else { 2 } {
+        self.carts.update(i, |c| c.lava_hits = 0);
+        self.ignite_cart(id, i, 300);
+        let c = &self.carts[i];
+        if !c.in_lava && (c.in_water || self.in_rain(c.position, c.position.y + HEIGHT)) {
+            self.clear_cart_fire(id);
+        }
+        for _ in 0..hits {
             let Some(i) = cart_at(&self.carts, id, slot) else {
                 return;
             };
-            if pass >= hits && !self.in_lava(self.carts[i].bounds()) {
-                return;
-            }
             let p = self.carts[i].position;
             let kind = self.carts[i].kind.id();
             let source = horizon_client::health::HurtSource {
@@ -1873,12 +1864,6 @@ impl Game<'_> {
             {
                 self.lava_hurt_sound([p.x, p.y, p.z]);
             }
-        }
-        if !first_tick
-            && let Some(i) = cart_at(&self.carts, id, slot)
-            && self.in_lava(self.carts[i].bounds())
-        {
-            self.carts.update(i, |c| c.fall_distance *= 0.5);
         }
     }
     /// `ClientPacketListener.postAddEntitySoundInstance` for the carts that
@@ -2066,6 +2051,14 @@ impl Game<'_> {
         });
         (Vec3::new(c.position.x, top, c.position.z), fit)
     }
+    /// A newly placed, dispensed or summoned cart carries its constructor
+    /// UUID before its first configuration, tracking pass or save.
+    pub(super) fn new_minecart(&mut self, kind: CartKind, at: Vec3) -> Minecart {
+        let (cart, uuid) = Minecart::new_with_uuid(self.take_entity_id(), kind, at);
+        self.persist.uuids.insert(cart.id, uuid);
+        cart
+    }
+
     /// The cart type `AbstractMinecart.createMinecart` makes from a minecart item: the one
     /// its entity data names (`TypedEntityData.getType`), None for no type or one that is
     /// no `AbstractMinecart`.
@@ -2090,13 +2083,12 @@ impl Game<'_> {
             f64::from(hit.pos[1]) + 0.0625 + offset,
             f64::from(hit.pos[2]) + 0.5,
         );
-        self.next_entity += 1;
-        let cart = Minecart::new(self.next_entity, kind, at);
+        let cart = self.new_minecart(kind, at);
+        let id = cart.id;
         self.world
             .modified
             .insert((hit.pos[0] >> 4, hit.pos[2] >> 4));
         self.carts.push(cart);
-        let id = self.next_entity;
         self.apply_item_stack_config(super::commands::Target::Cart(id), kind.id(), stack, true);
         if self.serving.is_some() || self.options.dedicated.is_some() {
             let cart = self.carts.last().unwrap();
@@ -2175,10 +2167,12 @@ impl Game<'_> {
             _ => Some(self.carts.update(i, |c| edit(&mut c.items))),
         }
     }
-    fn unpack_cart_loot(&mut self, i: usize) {
+    /// Pass the admitted opener and cart identity to the shared loot roll.
+    pub(super) fn unpack_cart_loot(&mut self, i: usize) {
+        let player = self.breaking_player();
         self.unpack_loot(
             super::container_loot::LootTarget::Cart(self.carts[i].id),
-            self.native_acting_player(),
+            player,
         );
     }
     /// `interact`: ride, open or fuel the cart under the crosshair, or the one
@@ -2252,35 +2246,10 @@ impl Game<'_> {
         self.swing_arm();
         true
     }
-    /// `AbstractMinecartContainer.interact`: the menu opens over the cart's
-    /// own slots, kept under a placeholder key until it closes
-    /// (`store_cart_items`/`close_cart_container`).
+    /// `AbstractMinecartContainer.interact`: ask before `createMenu` can
+    /// unpack the loot table or share the cart's slots with another viewer.
     pub(super) fn open_cart_container(&mut self, i: usize) {
-        self.unpack_cart_loot(i);
-        let c = self.carts[i].clone();
-        let key = (i32::MAX - 15, CART_KEY_Y, c.id as i32);
-        // `startOpen` shares one container, it does not reset it: a stand-in
-        // another player's menu is still editing over stays as it is.
-        if !self.world.block_entities.contains_key(&key) {
-            self.world
-                .block_entities
-                .insert(key, BlockEntity::Chest(c.items.clone()));
-        }
-        self.container = Some(key);
-        self.set_screen(super::Screen::Inventory);
-        self.capture(false);
-        self.right = false;
-        if c.kind == CartKind::Chest {
-            // `MinecartChest.interact` (which overrides
-            // `AbstractMinecartContainer.interact`): a successful open fires
-            // CONTAINER_OPEN with the player and angers the piglins that see
-            // it. `MinecartHopper` does not override it, so a hopper minecart
-            // fires neither. Vanilla plays no open sound for a chest minecart.
-            let at = [c.position.x, c.position.y, c.position.z];
-            let ctx = self.player_context(None);
-            self.post_game_event("minecraft:container_open", at, ctx);
-            self.anger_piglins(true);
-        }
+        self.open_vehicle_container(self.carts[i].id);
     }
     /// Closing the cart's container open under `key` copies the items back.
     pub(super) fn close_cart_container(&mut self, key: (i32, i32, i32)) {
@@ -2753,6 +2722,7 @@ impl Game<'_> {
             ),
             font: Some(&self.gui.atlas.font),
             dynamic_visible: None,
+            submission: None,
             simple_from: 0,
         };
         self.res

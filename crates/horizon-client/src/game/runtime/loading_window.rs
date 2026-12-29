@@ -23,8 +23,8 @@ pub(super) fn prepare_renderer_textures(
 }
 
 /// Upload pack textures and create the renderer on the window's device.
-pub(super) fn build_renderer(
-    window: Arc<Window>,
+pub(super) fn build_renderer<'a>(
+    window: impl Into<horizon_client::gfx::RendererWindow<'a>>,
     offscreen: bool,
     pack: &PackResources,
     gui: &UiResources,
@@ -413,6 +413,10 @@ pub(super) fn start_game<'a>(
         game.run_boat_authority_fixture(std::path::Path::new(&directory))?;
         return Ok(None);
     }
+    if let Some(directory) = std::env::var_os("HORIZON_ENTITY_GLOWING_TAG_FIXTURE") {
+        game.run_glowing_tag_fixture(std::path::Path::new(&directory))?;
+        return Ok(None);
+    }
     if let Ok(spec) = std::env::var("HORIZON_SCREEN_BUILD_FIXTURE") {
         game.screen_build_fixture(&spec)?;
         return Ok(None);
@@ -465,6 +469,9 @@ pub(super) fn start_game<'a>(
         // A content mod was refused at load: the Mods page says which and why, as a pack's
         // failure opens the Packs page.
         game.open_options_at(true, horizon_client::options_ui::Page::Mods);
+    }
+    if game.options.agent_session.is_some() {
+        game.check_session_packages()?;
     }
     match game.options.world.clone() {
         _ if game.options.server.is_some() => {

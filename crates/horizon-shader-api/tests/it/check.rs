@@ -450,6 +450,16 @@ fn naming_either_dynamic_light_field_declares_both() {
 }
 
 #[test]
+fn held_light_does_not_require_item_ids_or_dynamic_lights() {
+    let manifest = post_manifest("hands", "Hands");
+    let post = "fn post(i: PostInput) -> vec4f { return vec4f(vec2f(frame.held_light), 0., 1.); }";
+    let composed = compose_post(&manifest, post);
+    assert!(composed.contains("held_light: vec2<u32>"));
+    assert!(!composed.contains("held_item: vec2<u32>"));
+    assert!(!composed.contains("dynamic_light_count: u32"));
+}
+
+#[test]
 fn naming_held_item_exposes_the_field() {
     let manifest = post_manifest("held_item", "Held item");
     let post = "fn post(input: PostInput) -> vec4<f32> { return input.color * vec4<f32>(vec2<f32>(frame.held_item), 0.0, 1.0); }";
@@ -1642,6 +1652,18 @@ fn a_ray_from_a_vertex_shader_is_refused() {
     traced_material(&both, &keys, &[("vertex.wgsl", plain)]).unwrap();
 }
 
+#[test]
+fn vertex_pass_is_available_with_and_without_shaded_tint() {
+    let keys = "[vertex]\nfile = \"vertex.wgsl\"\n";
+    for tint in ["tint", "shaded_tint"] {
+        let vertex = format!(
+            "fn vertex(i: VertexInput) -> vec3f {{\n\
+             return i.position + select(vec3f(0.), i.{tint}.rgb, i.translucent);\n}}\n"
+        );
+        traced_material(MATERIAL, keys, &[("vertex.wgsl", &vertex)]).unwrap();
+    }
+}
+
 /// A post pass that reads the entity layer: what of an entity the sun's ray meets first.
 const ENTITY_SHADOWED: &str = "fn post(input: PostInput) -> vec4<f32> {
     let p = view_position(input.uv, input.depth);
@@ -2170,6 +2192,38 @@ fn looks_are_read_through_pointers_copies_and_other_files() {
     assert!(missed.is_empty(), "missed: {missed:?}");
     let plain = "fn vertex(input: VertexInput) -> vec3<f32> { return input.position; }\n";
     assert!(!reads_looks(PLAIN, &[], Some(plain)));
+}
+
+#[test]
+fn terrain_shadow_function_is_checked_in_isolation() {
+    let manifest = "schema = 1\nid = \"p\"\nname = \"P\"\nversion = \"1\"\napi = \"0.2\"\n\
+                    [[post]]\nfile = \"post.wgsl\"\n[shadow]\nfile = \"caster.wgsl\"\n";
+    let build = |source: &str| {
+        let files = [
+            (MANIFEST, manifest),
+            ("post.wgsl", POST),
+            ("caster.wgsl", source),
+        ]
+        .map(|(name, text)| (name.to_owned(), text.as_bytes().to_vec()))
+        .into();
+        check(&Pack::from_files(files).unwrap())
+    };
+    let good = "fn shadow(input: ShadowInput) -> vec4<f32> {
+        if !input.covered && input.sprite.a < 0.3 { discard; }
+        return input.transmission;
+    }";
+    assert!(build(good).unwrap().shadow_source.is_some());
+    assert!(build(&format!("// alias Frame = f32;\n{good}")).is_ok());
+    for bad in [
+        format!("alias Frame = f32;\n{good}"),
+        format!("alias Frame = ShadowInput;\n{good}"),
+        good.replace("shadow(", "wrong("),
+        good.replace("vec4<f32>", "vec3<f32>"),
+        format!("@group(0) @binding(0) var t: texture_2d<f32>;\n{good}"),
+        format!("@compute @workgroup_size(1) fn extra() {{}}\n{good}"),
+    ] {
+        assert!(build(&bad).is_err(), "{bad}");
+    }
 }
 
 #[test]

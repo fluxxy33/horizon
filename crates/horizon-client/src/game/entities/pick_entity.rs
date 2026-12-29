@@ -19,10 +19,6 @@ pub(super) fn mob_can_be_picked_from_inside(m: &Mob) -> bool {
     m.species() != Species::SulfurCube || !sulfur_cube::has_body(m)
 }
 
-/// Nearest pickable mob along the ray `(eye, dir)` within `reach`
-/// (`ProjectileUtil.getEntityHitResult`), skipping `skipped` (the ridden
-/// vehicle and the camera entity) and zero-distance candidates whose
-/// `Entity.canBePickedFromInside` is false.
 /// The root vehicle of `id` under `parent_of` (`Entity.getRootVehicle()`):
 /// follow the vehicle chain to its end, however long it is. A cycle (which
 /// vanilla recursion would not survive) resolves to the smallest id in the
@@ -46,6 +42,9 @@ pub(super) fn root_with_parents(id: u32, parent_of: &dyn Fn(u32) -> Option<u32>)
     }
 }
 
+/// `ProjectileUtil.getEntityHitResult`: `LocalPlayer.pick` interpolates the
+/// camera ray, not the candidates. Use the same current feet for rejection,
+/// clipping and the hit location sent back to the server.
 pub(super) fn pick_mob_within(
     mobs: &[Mob],
     eye: [f64; 3],
@@ -67,12 +66,13 @@ pub(super) fn pick_mob_within(
         if m.removed || m.extra.spectator || skipped.contains(&Some(m.id)) {
             continue;
         }
+        let feet = m.presentation_pose().current();
         if m.extra.model_scale <= 1.0
             && m.extra.size == 0
             && m.size_answer.is_none()
-            && ((m.position.x - eye[0]).abs() > cheap_limit
-                || (m.position.z - eye[2]).abs() > cheap_limit
-                || (m.position.y - eye[1]).abs() > cheap_limit)
+            && ((feet.x - eye[0]).abs() > cheap_limit
+                || (feet.z - eye[2]).abs() > cheap_limit
+                || (feet.y - eye[1]).abs() > cheap_limit)
         {
             continue;
         }
@@ -80,7 +80,7 @@ pub(super) fn pick_mob_within(
         if camera_root.is_some_and(|root| root_with_parents(m.id, parent_of) == root) {
             continue;
         }
-        if let Some(t) = ray_box(eye, dir, reach, m.bounds())
+        if let Some(t) = ray_box(eye, dir, reach, m.bounds_at(feet))
             && (t > 0.0 || mob_can_be_picked_from_inside(m))
             && best.is_none_or(|b| t < b.1)
         {
@@ -89,7 +89,7 @@ pub(super) fn pick_mob_within(
                 eye[1] + dir[1] * t,
                 eye[2] + dir[2] * t,
             );
-            best = Some((i, t, interact_location(point, m.position)));
+            best = Some((i, t, interact_location(point, feet)));
         }
     }
     best
@@ -143,10 +143,7 @@ impl Game<'_> {
             return d.vehicle;
         }
         if let Some(row) = self.general_row(id)
-            && !self
-                .persist
-                .removals
-                .contains(&crate::game::commands::Target::General(id))
+            && !self.target_removed(&crate::game::commands::Target::General(id))
         {
             return row.mount;
         }
@@ -205,10 +202,7 @@ impl Game<'_> {
             .iter()
             .filter_map(|row| {
                 let vehicle = row.mount?;
-                let removed = self
-                    .persist
-                    .removals
-                    .contains(&crate::game::commands::Target::General(row.id));
+                let removed = self.target_removed(&crate::game::commands::Target::General(row.id));
                 (!removed).then_some((row.id, vehicle))
             });
         own.into_iter()
@@ -338,10 +332,7 @@ impl Game<'_> {
             .filter(|row| {
                 row.id != 0
                     && row.is_pickable()
-                    && !self
-                        .persist
-                        .removals
-                        .contains(&crate::game::commands::Target::General(row.id))
+                    && !self.target_removed(&crate::game::commands::Target::General(row.id))
                     && !in_chain(row.id)
             })
             .filter_map(|row| {
@@ -1006,6 +997,7 @@ mod frame_pick_tests {
                         velocity: Vec3::ZERO,
                         rotation: [0.0, 0.0],
                         previous_rotation: [0.0, 0.0],
+                        on_ground: false,
                         age: 0,
                         dimensions_override: None,
                         render_bounds_override: None,
@@ -1054,6 +1046,12 @@ mod frame_pick_tests {
                     game.riding = Some(9101);
                     assert_eq!(game.pick_entity_hit(), Some(Some(9102)));
                     game.riding = None;
+
+                    // A killed target stops intercepting use/attack before its slot is swept.
+                    game.kill_target(crate::game::commands::Target::General(9101));
+                    assert_eq!(game.pick_entity_hit(), Some(Some(9102)));
+                    game.kill_target(crate::game::commands::Target::General(9102));
+                    assert!(game.general_entity_hit(5.0).is_none());
                 });
             });
         });

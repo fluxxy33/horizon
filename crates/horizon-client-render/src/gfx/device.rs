@@ -138,6 +138,12 @@ fn backends_name(backends: wgpu::Backends) -> &'static str {
 pub(crate) fn is_software(kind: wgpu::DeviceType) -> bool {
     kind == wgpu::DeviceType::Cpu
 }
+/// Whether what only pays off on a graphics card stays off on this adapter: a software one. With
+/// `HORIZON_SOFTWARE_AS_CARD=1` it runs there too, slowly: a tuned build's recording
+/// (`tools/tuned_build.py`) must play it, on machines without a card.
+pub(crate) fn spares_software(info: &wgpu::AdapterInfo) -> bool {
+    is_software(info.device_type) && std::env::var("HORIZON_SOFTWARE_AS_CARD").as_deref() != Ok("1")
+}
 /// A device and what it came from.
 pub(crate) struct Opened {
     pub(crate) instance: wgpu::Instance,
@@ -216,26 +222,35 @@ fn api_choice(setting: GraphicsApi, env: Option<GraphicsApi>, wgpu_backend: bool
         None => format!("Graphics API: {}", setting.label()),
     }
 }
-/// The swapchain's route to the window: Vulkan's own or DXGI, which wgpu-hal warns about and
-/// leaves for Vulkan's where it can't have it.
-fn swapchain_route(backend: wgpu::Backend) -> &'static str {
+/// The resolved swapchain route to the window.
+pub(super) fn swapchain_route(
+    instance: &wgpu::Instance,
+    backend: wgpu::Backend,
+) -> Option<&'static str> {
+    let kind = if backend == wgpu::Backend::Vulkan {
+        horizon_hdr::vulkan_interop::instance_swapchain_kind(instance)?
+    } else {
+        wgpu::VulkanSwapchainKind::Native
+    };
+    Some(swapchain_route_for(backend, kind))
+}
+fn swapchain_route_for(backend: wgpu::Backend, kind: wgpu::VulkanSwapchainKind) -> &'static str {
     match backend {
         wgpu::Backend::Dx12 => "DXGI",
-        wgpu::Backend::Vulkan => {
-            let opt_in = std::env::var("HORIZON_VULKAN_DXGI_SWAPCHAIN").as_deref() == Ok("1");
-            match vulkan_swapchain_kind(wgpu::Backends::VULKAN, opt_in).with_env() {
-                wgpu::VulkanSwapchainKind::Native => "native",
-                _ => "DXGI",
-            }
-        }
+        wgpu::Backend::Vulkan if kind != wgpu::VulkanSwapchainKind::Native => "DXGI",
         _ => "native",
     }
 }
 /// One line for a bug report, at a device's first frame: what draws the window and who chose
 /// it, with the driver and how frames reach the screen.
-pub(super) fn log_presenting(info: &wgpu::AdapterInfo, mode: wgpu::PresentMode) {
+pub(super) fn log_presenting(
+    instance: &wgpu::Instance,
+    info: &wgpu::AdapterInfo,
+    mode: wgpu::PresentMode,
+) {
     let choice = CHOICE.lock().unwrap_or_else(|e| e.into_inner());
-    let line = presenting_line(info, &choice, swapchain_route(info.backend), mode);
+    let route = swapchain_route(instance, info.backend).unwrap_or("unknown");
+    let line = presenting_line(info, &choice, route, mode);
     log::info!("Horizon renderer: {line}");
 }
 fn presenting_line(
@@ -338,11 +353,16 @@ pub(super) fn parse_device_open_timeout(seconds: Option<&str>) -> Duration {
         .map_or(DEVICE_OPEN_TIMEOUT, Duration::from_secs)
 }
 
+enum Target {
+    Native(Arc<Window>),
+    Texture([u32; 2]),
+}
+
+/// The renderer's initial extent comes from a window or a windowless texture.
 /// During Windows startup a failed swapchain can leave the HWND unusable by
-/// the next adapter (#25592). Only the event loop can supply a new window.
-/// Existing windows (including resource reloads) keep their identity.
+/// the next adapter (#25592). Only the event loop can supply a replacement.
 pub struct RendererWindow<'a> {
-    pub(super) current: Arc<Window>,
+    current: Target,
     recreate: Option<&'a mut dyn FnMut() -> Result<Arc<Window>>>,
     replace: bool,
 }
@@ -350,7 +370,7 @@ pub struct RendererWindow<'a> {
 impl From<Arc<Window>> for RendererWindow<'_> {
     fn from(current: Arc<Window>) -> Self {
         Self {
-            current,
+            current: Target::Native(current),
             recreate: None,
             replace: false,
         }
@@ -358,6 +378,32 @@ impl From<Arc<Window>> for RendererWindow<'_> {
 }
 
 impl<'a> RendererWindow<'a> {
+    /// Render into a texture of this physical size without a display connection.
+    pub fn windowless(size: [u32; 2]) -> Self {
+        Self {
+            current: Target::Texture(size),
+            recreate: None,
+            replace: false,
+        }
+    }
+
+    pub(super) fn native(&self) -> Option<&Arc<Window>> {
+        match &self.current {
+            Target::Native(window) => Some(window),
+            Target::Texture(_) => None,
+        }
+    }
+
+    pub(super) fn into_parts(self) -> (Option<Arc<Window>>, winit::dpi::PhysicalSize<u32>) {
+        match self.current {
+            Target::Native(window) => {
+                let size = window.inner_size();
+                (Some(window), size)
+            }
+            Target::Texture(size) => (None, size.into()),
+        }
+    }
+
     /// The loading screen adopts `Renderer::surface_window` once a device opens.
     #[cfg(windows)]
     pub fn startup(
@@ -376,16 +422,17 @@ impl<'a> RendererWindow<'a> {
     }
 
     /// Wait for another attempt so exhausting the search opens no extra window.
-    fn for_attempt(&mut self) -> std::result::Result<&Arc<Window>, NoDevice> {
+    fn for_attempt(&mut self) -> std::result::Result<Option<&Arc<Window>>, NoDevice> {
         if self.replace
             && let Some(recreate) = &mut self.recreate
         {
             log::warn!("Horizon renderer: retrying surface setup on a fresh window");
-            self.current =
-                recreate().map_err(|e| NoDevice::Failed(format!("creating a new window: {e}")))?;
+            self.current = Target::Native(
+                recreate().map_err(|e| NoDevice::Failed(format!("creating a new window: {e}")))?,
+            );
             self.replace = false;
         }
-        Ok(&self.current)
+        Ok(self.native())
     }
 }
 
@@ -732,7 +779,7 @@ async fn open_backend(
         && backends.with_env().contains(wgpu::Backends::VULKAN))
     .then(crate::render_slots::vulkan_device::collect_once);
     let open = |dx12_compiler| {
-        let desc = instance_descriptor(backends, Some(window), allow_nonconformant, dx12_compiler);
+        let desc = instance_descriptor(backends, window, allow_nonconformant, dx12_compiler);
         if let Some(req) = vulkan_req
             && !req.instance_extensions().is_empty()
             && let Some(instance) = horizon_hdr::vulkan_interop::create_vulkan_instance(
@@ -745,10 +792,10 @@ async fn open_backend(
         wgpu::Instance::new(desc)
     };
     let instance = open(wgpu::Dx12Compiler::Fxc);
+    let surface_window = window.filter(|_| !offscreen);
     let (surface, adapter) = match surface_and_adapter(
         &instance,
-        window,
-        offscreen,
+        surface_window,
         vulkan_req.and_then(|req| req.adapter_picker()),
     )
     .await
@@ -798,7 +845,7 @@ async fn open_backend(
     let forced = dx12_compiler::forced();
     let sm_6_5 = needs.shader_model_6_5();
     let dxc = if dx12_compiler::wants_dxc(&adapter.get_info(), forced, sm_6_5) {
-        open_dxc(&adapter.get_info(), window, offscreen, open).await
+        open_dxc(&adapter.get_info(), surface_window, open).await
     } else {
         None
     };
@@ -831,7 +878,8 @@ async fn open_backend(
                 adapter.get_info().name
             ))
         } else {
-            match open_adapter(name, &target.current, surface.as_ref(), &adapter, needs).await {
+            let output = surface.as_ref().zip(target.native());
+            match open_adapter(name, output, &adapter, needs).await {
                 Ok(adapted) => {
                     return Ok(Opened {
                         instance,
@@ -869,9 +917,12 @@ async fn open_backend(
                 let info = other.get_info();
                 !tried.contains(&info) && (allow_cpu || !is_software(info.device_type))
             }) {
+                let replacement = target
+                    .for_attempt()?
+                    .ok_or_else(|| NoDevice::Failed("missing replacement window".into()))?;
                 surface = Some(
                     instance
-                        .create_surface(target.for_attempt()?.clone())
+                        .create_surface(replacement.clone())
                         .map_err(|e| NoDevice::Failed(format!("{name} surface: {e}")))?,
                 );
             }
@@ -929,18 +980,17 @@ fn gives_way(failure: &AdapterFailure, _allow_cpu: bool) -> bool {
 /// request's.
 async fn surface_and_adapter(
     instance: &wgpu::Instance,
-    window: &Arc<Window>,
-    offscreen: bool,
+    window: Option<&Arc<Window>>,
     adapter_picker: Option<crate::render_slots::vulkan_device::PickAdapterFn>,
 ) -> std::result::Result<(Option<wgpu::Surface<'static>>, wgpu::Adapter), NoDevice> {
-    let surface = if offscreen {
-        None
-    } else {
+    let surface = if let Some(window) = window {
         Some(
             instance
                 .create_surface(window.clone())
                 .map_err(|e| NoDevice::Failed(e.to_string()))?,
         )
+    } else {
+        None
     };
     if let Some(picker) = adapter_picker
         && let Some(raw_inst) = horizon_hdr::vulkan_interop::instance_raw_handle(instance)
@@ -977,8 +1027,7 @@ async fn surface_and_adapter(
 /// offers another GPU: the FXC instance stays.
 async fn open_dxc(
     fxc: &wgpu::AdapterInfo,
-    window: &Arc<Window>,
-    offscreen: bool,
+    window: Option<&Arc<Window>>,
     open: impl FnOnce(wgpu::Dx12Compiler) -> wgpu::Instance,
 ) -> Option<(
     wgpu::Instance,
@@ -993,7 +1042,7 @@ async fn open_dxc(
         return None;
     };
     let instance = open(dx12_compiler::dxc(&dll));
-    let why = match surface_and_adapter(&instance, window, offscreen, None).await {
+    let why = match surface_and_adapter(&instance, window, None).await {
         Ok((surface, adapter)) if dx12_compiler::same_adapter(fxc, &adapter.get_info()) => {
             log::info!(
                 "Horizon renderer: DirectX 12 compiles shaders with DXC ({}) on this {:?}",
@@ -1085,8 +1134,27 @@ pub fn gpu_diag_json() -> String {
 mod tests {
     use super::{
         AdapterChoice, AdapterFailure, api_choice, gives_way, gpu_diag_json, pick_adapter,
-        presenting_line, skip_vulkan_for_old_nvidia,
+        presenting_line, skip_vulkan_for_old_nvidia, swapchain_route_for,
     };
+
+    #[test]
+    fn swapchain_route_uses_the_resolved_kind() {
+        assert_eq!(
+            swapchain_route_for(
+                wgpu::Backend::Vulkan,
+                wgpu::VulkanSwapchainKind::DxgiFromHwnd
+            ),
+            "DXGI"
+        );
+        assert_eq!(
+            swapchain_route_for(wgpu::Backend::Vulkan, wgpu::VulkanSwapchainKind::Native),
+            "native"
+        );
+        assert_eq!(
+            swapchain_route_for(wgpu::Backend::Dx12, wgpu::VulkanSwapchainKind::Native),
+            "DXGI"
+        );
+    }
 
     #[test]
     fn the_first_frame_line_names_the_backend_and_who_chose_it() {
@@ -1118,6 +1186,24 @@ mod tests {
             "HORIZON_GRAPHICS_API: Vulkan"
         );
         assert_eq!(api_choice(Dx12, Some(Vulkan), true), "WGPU_BACKEND");
+    }
+
+    #[test]
+    fn windowless_retry_keeps_its_extent_without_attaching_a_display() {
+        let mut target = super::RendererWindow::windowless([853, 479]);
+        target.failed(&AdapterFailure::CannotPresent("surface lost".into()));
+        let window = target.for_attempt().unwrap();
+        assert!(window.is_none());
+        let descriptor = super::instance_descriptor(
+            wgpu::Backends::VULKAN,
+            window,
+            false,
+            wgpu::Dx12Compiler::Fxc,
+        );
+        assert!(descriptor.display.is_none());
+        let (window, size) = target.into_parts();
+        assert!(window.is_none());
+        assert_eq!((size.width, size.height), (853, 479));
     }
 
     /// #25592: keep the same window through adapter discovery, replace it
@@ -1158,13 +1244,13 @@ mod tests {
                     AdapterFailure::Failed("device".into()),
                 ] {
                     target.failed(&failure);
-                    assert_eq!(target.for_attempt().unwrap().id(), original);
+                    assert_eq!(target.for_attempt().unwrap().unwrap().id(), original);
                 }
                 target.failed(&AdapterFailure::CannotPresent("device lost".into()));
-                let next = target.for_attempt().unwrap().id();
+                let next = target.for_attempt().unwrap().unwrap().id();
                 assert_ne!(next, original);
                 assert!(old.upgrade().is_none());
-                assert_eq!(target.for_attempt().unwrap().id(), next);
+                assert_eq!(target.for_attempt().unwrap().unwrap().id(), next);
                 event_loop.exit();
             }
 

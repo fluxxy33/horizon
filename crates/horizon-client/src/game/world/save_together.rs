@@ -46,6 +46,17 @@ pub(super) struct StoredItems {
 }
 
 impl StoredItems {
+    /// This level's old record must be rewritten by one of the source
+    /// columns. A third column (or region) would be outside the exchange.
+    pub(super) fn can_exchange(&self, id: u32, owns: impl FnOnce(ChunkKey) -> bool) -> bool {
+        !self.crossed.contains(&id)
+            && self.again.is_none()
+            && self
+                .entities
+                .get(&id)
+                .is_none_or(|stored| owns(stored.chunk))
+    }
+
     pub(super) fn move_to(&mut self, id: u32, to: &mut Self) {
         if let Some(stored) = self.entities.remove(&id) {
             to.entities.insert(id, stored);
@@ -268,10 +279,14 @@ impl Game<'_> {
             done: Some(Box::new(move |result| drop(tell.send(result)))),
         };
         // Refused, nothing has changed: the next save finds the same.
-        if (self
+        if self
             .save
-            .save_together(job, self.regions.abandoned.as_deref()))
-        .is_ok()
+            .save_together_with_data(
+                job,
+                self.regions.abandoned.as_deref(),
+                self.persist.custom_snapshot(),
+            )
+            .is_ok()
         {
             let stored = &mut self.persist.stored_items;
             stored.entities.extend(now);

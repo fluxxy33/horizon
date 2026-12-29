@@ -2191,7 +2191,8 @@ pub struct Renderer {
     reading: output::DisplayReading,
     /// The watch was just made: the settings' Auto values take what it reported.
     display_fresh: bool,
-    window: Arc<Window>,
+    /// Also present for a hidden winit window, absent for a windowless target.
+    window: Option<Arc<Window>>,
     pub device: wgpu::Device,
     /// The shader modules, layouts and pipelines kept for the next renderer on
     /// this device ([`reuse`]).
@@ -2215,8 +2216,8 @@ pub struct Renderer {
     /// Sections upload their solid quads in the compact layout (`mesher::packed`): the solid
     /// passes read the arena themselves (`flat`) and no shader pack reads it as vertices.
     packed_quads: bool,
-    /// Their records are the 12-byte ones (`mesher::narrow`): nothing reads per-slot side
-    /// data of them.
+    /// Their records use the 12-byte form where it fits (`mesher::narrow`), including
+    /// the looks of a Horizon pack that reads them.
     narrow_quads: bool,
     /// Whether the last world frame had a pack to lay sections out for.
     pack_laid_out: bool,
@@ -2425,7 +2426,7 @@ pub struct Renderer {
     prepared_draws: Vec<PreparedModelDraw>,
     /// The blocks staged for this frame (`stage_block_instances`), and what draws them.
     block_instances: BlockInstances,
-    block_draws: Option<block_instances::BlockDraws>,
+    block_draws: std::sync::OnceLock<block_instances::BlockDraws>,
     /// Ordinary-stream cuts for `prepared_draws`, filled once per frame.
     prepared_cuts: Vec<u32>,
     prepared_ranges: Vec<prepared_model::OrderedSpan>,
@@ -2594,6 +2595,8 @@ pub struct Renderer {
     indirect_capacity: u64,
     /// Indirect draws may set `first_instance` (the section origin).
     pub multi_draw: bool,
+    /// Without this downlevel flag wgpu accepts anisotropic samplers but uses 1x.
+    pub anisotropic_filtering: bool,
     /// The most draws an indirect multi-draw may hold and still be one command
     /// (`native_multi_draw_limit`).
     multi_draw_limit: u32,
@@ -3069,7 +3072,7 @@ fn sprite_sampler_descriptor(anisotropy: u16) -> wgpu::SamplerDescriptor<'static
     }
 }
 /// `Options.maxAnisotropyValue` for a `maxAnisotropyBit`: `1 << bit`, at most wgpu's 16.
-fn sampler_anisotropy(bit: i32) -> u16 {
+pub fn sampler_anisotropy(bit: i32) -> u16 {
     1u16 << bit.clamp(0, 4)
 }
 /// The anisotropy bit a classic pack's stitched atlas is padded for: vanilla's `Stitcher`
@@ -3577,6 +3580,12 @@ fn on_off(on: bool) -> &'static str {
     if on { "on" } else { "off" }
 }
 impl Renderer {
+    /// The resolved swapchain route, or `None` when it cannot be queried.
+    pub fn swapchain_route(&self) -> Option<&'static str> {
+        self.surface.as_ref()?;
+        device::swapchain_route(&self.instance, self.info.backend)
+    }
+
     /// Uploads one generation of prepared geometry. A failed upload leaves the previous
     /// generation in place.
     pub fn install_prepared_models(
@@ -3653,9 +3662,22 @@ impl Renderer {
         self.prepared_ranges.clear();
     }
 
-    /// The window whose surface was configured, including a replacement at startup.
-    pub fn surface_window(&self) -> &Arc<Window> {
-        &self.window
+    /// The native window, including a replacement at startup, if one was supplied.
+    pub fn surface_window(&self) -> Option<&Arc<Window>> {
+        self.window.as_ref()
+    }
+
+    fn on_wayland(&self) -> bool {
+        self.window.as_deref().is_some_and(window_on_wayland)
+    }
+
+    fn pre_present(&self) {
+        // Only VSync (Fifo) waits for Wayland's frame callbacks.
+        if self.config.present_mode == wgpu::PresentMode::Fifo
+            && let Some(window) = &self.window
+        {
+            window.pre_present_notify();
+        }
     }
 
     pub async fn new<'a>(
@@ -3685,6 +3707,7 @@ impl Renderer {
     ) -> Result<Self> {
         shader_loop_proofs();
         let mut target = window.into();
+        let offscreen = offscreen || target.native().is_none();
         let Opened {
             instance,
             surface,
@@ -3701,9 +3724,7 @@ impl Renderer {
                 describe_adapter(&renderer.adapter);
                 check_layers(&renderer.adapter, layers)?;
                 Opened {
-                    surface: if offscreen {
-                        None
-                    } else {
+                    surface: if let Some(window) = target.native().filter(|_| !offscreen) {
                         let spare = renderer
                             .spare_surface
                             .lock()
@@ -3711,8 +3732,10 @@ impl Renderer {
                             .take();
                         Some(match spare {
                             Some(surface) => surface,
-                            None => renderer.instance.create_surface(target.current.clone())?,
+                            None => renderer.instance.create_surface(window.clone())?,
                         })
+                    } else {
+                        None
                     },
                     instance: renderer.instance.clone(),
                     adapter: renderer.adapter.clone(),
@@ -3735,15 +3758,16 @@ impl Renderer {
         };
         // An error below drops `surface`, on which this device may have work.
         let mut on_error = gpu_wait::FinishOnDrop(surface.is_some().then(|| device.clone()));
-        let window = target.current;
         // A device that is already lost, one `previous` handed over included, makes every
         // resource built below invalid, so building them is work nobody can use (#15464).
         // Report the loss, which the game answers with a renderer on a new device.
         if device_lost.load(std::sync::atomic::Ordering::Relaxed) {
             return Err("the graphics device was lost".into());
         }
-        // Nothing is drawn until the renderer is built, so its shaders may take every core.
-        let _compiling = horizon_hdr::CompileOnAllCores::new(&device);
+        // Background sessions should leave Metal's shader compiler at its normal concurrency.
+        let _compiling = target
+            .native()
+            .map(|_| horizon_hdr::CompileOnAllCores::new(&device));
         // The shared atlas is laid out for this device's texture limit from
         // now on, noted before the adapter wait below wakes a load beside
         // this renderer, so that load reads it.
@@ -3760,7 +3784,15 @@ impl Renderer {
         let mut bound = BoundArrays::set(&BOUND_SPRITE_ARRAYS, bound_arrays);
         let info = adapter.get_info();
         surface_setup::log_sprite_split(&info, split, layers);
-        let size = window.inner_size();
+        let (window, size) = target.into_parts();
+        // No resize event can rescue an invalid windowless extent.
+        if window.is_none() && !drawable_size(size.width, size.height, max_side) {
+            return Err(format!(
+                "invalid windowless target {}x{} (each dimension must be 1..={max_side})",
+                size.width, size.height
+            )
+            .into());
+        }
         let configured = match (&surface, configured) {
             (Some(_), Some(configured)) => Some(configured),
             (Some(surface), None) => Some(set_up_surface(
@@ -3771,7 +3803,7 @@ impl Renderer {
                 surface.get_capabilities(&adapter),
                 size,
                 previous.map(|renderer| renderer.config.present_mode),
-                window_on_wayland(&window),
+                window.as_deref().is_some_and(window_on_wayland),
                 previous.is_none(),
             )?),
             (None, _) => None,
@@ -6165,7 +6197,7 @@ impl Renderer {
             prepared_models: None,
             prepared_draws: Vec::new(),
             block_instances: Default::default(),
-            block_draws: None,
+            block_draws: std::sync::OnceLock::new(),
             prepared_cuts: Vec::new(),
             prepared_ranges: Vec::new(),
             prepared_uploaded: Vec::new(),
@@ -6266,6 +6298,7 @@ impl Renderer {
             indirect,
             indirect_capacity: 1024,
             multi_draw,
+            anisotropic_filtering: downlevel.contains(wgpu::DownlevelFlags::ANISOTROPIC_FILTERING),
             multi_draw_limit,
             visible: Vec::new(),
             visible_lods: Vec::new(),
@@ -6866,7 +6899,7 @@ impl Renderer {
     /// native window. Only the swapchain and size-dependent targets need updating.
     #[cfg(target_os = "android")]
     pub fn resume_android_surface(&mut self) -> Result<Arc<Window>> {
-        let window = self.window.clone();
+        let window = self.window.clone().ok_or("no Android window to resume")?;
         if self.device_lost() {
             // The caller can recover the device once the window is active again.
             return Ok(window);
@@ -6913,14 +6946,16 @@ impl Renderer {
         self.surface = None;
         let surface = match spare {
             Some(surface) => surface,
-            None => self.instance.create_surface(self.window.clone())?,
+            None => self
+                .instance
+                .create_surface(self.window.clone().ok_or("missing surface window")?)?,
         };
         let configured = Self::configure(
             &self.device,
             &surface,
             &self.surface_config(),
             self.hdr.as_ref(),
-            window_on_wayland(&self.window),
+            self.on_wayland(),
             &self.device_lost,
         );
         if let Err(e) = &configured {
@@ -7390,7 +7425,7 @@ impl Renderer {
             surface,
             &self.surface_config(),
             self.hdr.as_ref(),
-            window_on_wayland(&self.window),
+            self.on_wayland(),
             &self.device_lost,
         );
         self.configure_failed = configured.is_err();
@@ -8424,7 +8459,7 @@ impl Renderer {
                 surface,
                 &self.surface_config(),
                 self.hdr.as_ref(),
-                window_on_wayland(&self.window),
+                self.on_wayland(),
                 &self.device_lost,
             )
             .is_err()
@@ -8529,9 +8564,8 @@ impl Renderer {
                 let frames = frame_gen.frames(
                     device,
                     &self.queue,
-                    self.surface.as_ref(),
+                    self.surface.as_ref().zip(self.window.as_ref()),
                     self.offscreen.as_ref(),
-                    &self.window,
                     &config,
                 );
                 if frames.as_ref().is_some_and(|f| !f.by_mod) {
@@ -10801,20 +10835,10 @@ impl Renderer {
                 &self.entity_batch.combined[..((entity_quads * 4 - posed) as usize)],
             );
         }
-        if self.block_draws.is_none() && !self.block_instances.is_empty() {
-            self.block_draws =
-                frame_targets::made(&self.device, frame_targets::Kind::Buffers, || {
-                    block_instances::BlockDraws::new(
-                        &self.device,
-                        &self.reuse,
-                        &self.entity_bindings,
-                        self.output.frame.format,
-                        self.output.frame.linear_light,
-                        self.block_instances.replacement.take(),
-                    )
-                });
+        if !self.block_instances.is_empty() && self.block_draws.get().is_none() {
+            let _ = self.ensure_block_draws();
         }
-        let uploaded = match &mut self.block_draws {
+        let uploaded = match self.block_draws.get_mut() {
             Some(draws) => draws.upload(
                 &self.device,
                 &mut self.uploads,
@@ -12961,7 +12985,7 @@ impl Renderer {
                             core_models,
                             vertices: &self.entity_buffer,
                             indices: &self.indices,
-                            blocks: self.block_draws.as_ref(),
+                            blocks: self.block_draws.get(),
                             clipped: false,
                         },
                         self.prepared_models.as_ref(),
@@ -14436,8 +14460,8 @@ impl Renderer {
             // A scaled screenshot's encoder hit a GPU error and may have been rejected:
             // invalidate incremental caches and re-upload on the next frame.
             self.frame_lost = true;
-            // Made or grown in this frame without scopes of its own, it may be invalid.
-            self.block_draws = None;
+            // The block pipelines and instance buffer have their own error scopes.
+            // The skull draws may have been made under the screenshot's scopes.
             self.skull_draws = None;
             if let Some(vis) = &mut self.visbuf {
                 vis.forget();
@@ -14486,15 +14510,10 @@ impl Renderer {
         self.last_wait += self.queue.take_waited();
         let present = Instant::now();
         if let Some(surface_frame) = surface_frame {
-            // On Wayland this ties RedrawRequested to the compositor's frame
-            // callbacks, one per refresh. Only VSync (Fifo) waits for the
-            // display: with it off, vanilla's window draws uncapped.
-            if self.config.present_mode == wgpu::PresentMode::Fifo {
-                self.window.pre_present_notify();
-            }
+            self.pre_present();
             if first_frame {
                 startup_step(format_args!("presenting the first frame"));
-                device::log_presenting(&self.info, self.config.present_mode);
+                device::log_presenting(&self.instance, &self.info, self.config.present_mode);
             }
             self.queue.present(surface_frame);
             if self.hdr.is_some()

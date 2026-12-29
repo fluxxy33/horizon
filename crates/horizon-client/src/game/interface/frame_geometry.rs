@@ -511,7 +511,21 @@ impl Game<'_> {
             } else {
                 horizon_client::cit::Hand::Main
             };
-            let state = self.resolve_item_in_hand(&stack, context, Some(&owner), seed, cit_hand);
+            let cached = self.static_item_for_draw(&stack, context);
+            let resolved;
+            let (state, hdr) = if let Some((model, hdr)) = &cached {
+                (&model.state, *hdr)
+            } else {
+                resolved = self.resolve_item_uncached_into(
+                    &stack,
+                    context,
+                    Some(&owner),
+                    seed,
+                    cit_hand,
+                    Vec::new(),
+                );
+                (&resolved, (resolved.hdr_tier, resolved.hdr_light))
+            };
             // Combat feel Legacy: 1.8.9's pose for a flat item drawn with vanilla's display.
             if self.pvp_legacy_look()
                 && !state.layers.is_empty()
@@ -536,8 +550,9 @@ impl Game<'_> {
                 eye[1].floor() as i32,
                 eye[2].floor() as i32,
             );
-            self.submit_item_world(
-                &state,
+            self.submit_item_world_hdr(
+                state,
+                hdr,
                 m,
                 block_entity_render::vertex_light(light),
                 &mut out,
@@ -735,14 +750,18 @@ impl Game<'_> {
     ) {
         for m in &self.mobs {
             if m.is_on_fire_by_type() && !m.removed {
-                let at = m.previous.lerp(m.position, alpha);
+                let frame = m.render_pose(alpha as f32);
+                let at = frame.feet;
+                let origin = frame.origin(camera).to_array();
+                let (width, height, _) = m.dims();
+                let (width, height) = (width as f32, height as f32);
                 if !fire_view.is_none_or(|view| {
                     horizon_client::fire_render::in_view(
                         view,
-                        camera,
-                        [at.x, at.y, at.z],
-                        m.width(),
-                        m.height(),
+                        glam::DVec3::ZERO,
+                        origin,
+                        width,
+                        height,
                     )
                 }) {
                     continue;
@@ -752,10 +771,10 @@ impl Game<'_> {
                 }
                 self.mark_entity(out.len(), &m.kind.id);
                 horizon_client::fire_render::flames(
-                    [at.x, at.y, at.z],
-                    m.width(),
-                    m.height(),
-                    camera,
+                    origin,
+                    width,
+                    height,
+                    glam::DVec3::ZERO,
                     fire_yaw,
                     &self.gui.atlas.sprites,
                     self.world.light(
