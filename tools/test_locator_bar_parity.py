@@ -34,16 +34,17 @@ import time
 
 try:
     from . import fast_bins, file_lock, lab, test_rust_parity as base
-    from .test_dedicated_server_parity import Server, free_port, wait_ticks
+    from .test_dedicated_server_parity import Server, free_port, game_time, wait_ticks
 except ImportError:
     import fast_bins
     import file_lock
     import lab
     import test_rust_parity as base
-    from test_dedicated_server_parity import Server, free_port, wait_ticks
+    from test_dedicated_server_parity import Server, free_port, game_time, wait_ticks
 
 NAME = 'locator-bar-parity'
 PROPERTIES = {
+    'server-ip': '127.0.0.1',
     'online-mode': 'false',
     'white-list': 'false',
     'level-seed': '12345',
@@ -282,9 +283,9 @@ class Client:
                     raise AssertionError(f'the client exited (see {self.log.name})')
                 self.log.write(line)
 
-    def wait(self, server, names, ticks):
+    def wait(self, server, names, ticks, *, rate=None):
         self.sync(names)
-        wait_ticks(server, ticks)
+        wait_ticks(server, ticks, rate=rate)
         self.sync(names)
 
     def wait_join(self, server, name):
@@ -292,6 +293,30 @@ class Client:
         # can skip the initial waypoint, even if we wait after the teleport.
         server.wait_for(rf'{name} joined the game', timeout=120)
         self.wait(server, [name], 2)
+
+    def act(self, server, joined, action):
+        self.tell(action)
+        verb, *rest = action.split()
+        if verb == 'join':
+            self.wait_join(server, rest[0])
+            joined.append(rest[0])
+        elif verb == 'quit':
+            joined.remove(rest[0])
+
+    def frozen_step(self, server, names, before, ticks):
+        """Run exactly ticks after the actions. Stay frozen for the next step's reads."""
+        self.sync(names)
+        if game_time(server) != before:
+            raise AssertionError(f'{server.log_path.name}: clock advanced during frozen actions at {before}')
+        server.console(f'tick step {ticks}')
+        target = before + ticks
+        deadline = time.monotonic() + 60
+        while (now := game_time(server, max(1, deadline - time.monotonic()))) != target:
+            if now > target or time.monotonic() >= deadline:
+                raise AssertionError(f'{server.log_path.name}: expected tick {target}, got {now}')
+            time.sleep(0.01)
+        self.sync(names)
+        return target
 
     def dump(self, timeout):
         """Has the client write its transcript so far, within `timeout` s."""
@@ -317,6 +342,13 @@ class Client:
 TEMPLATE_WAIT_SECONDS = 60
 
 
+def template_dir():
+    # Keep one slot per set of properties across runs. In particular, generators
+    # with and without synchronous chunk writes can run alongside each other.
+    variant = hashlib.sha256(json.dumps(PROPERTIES).encode()).hexdigest()[:16]
+    return lab.LOCAL / 'flat-world-template' / variant
+
+
 def generate_world(server_command, build, *, share=False):
     """Where requested, make one vanilla template per parity run. A separate copy goes
     to each harness, which still starts each server on a copy of its own."""
@@ -327,7 +359,7 @@ def generate_world(server_command, build, *, share=False):
         return _generate_world(server_command, build)
 
     key = hashlib.sha256(json.dumps([run, list(map(str, server_command)), PROPERTIES, ops_json()]).encode()).hexdigest()
-    template = lab.LOCAL / 'flat-world-template'
+    template = template_dir()
     template.mkdir(parents=True, exist_ok=True)
     ready = template / 'ready'
     with (template / 'generate.lock').open('a') as handle:
@@ -339,7 +371,7 @@ def generate_world(server_command, build, *, share=False):
                 return _generate_world(server_command, build)
             time.sleep(min(0.1, remaining))
         if not ready.exists() or ready.read_text() != key:
-            # One slot across batches. Never publish a partial world, even if killed mid-save.
+            # Never publish a partial world, even if killed mid-save.
             ready.unlink(missing_ok=True)
             _generate_world(server_command, template)
             ready.write_text(key)
@@ -391,13 +423,7 @@ def run_side(label, server_command, client_command, build, world):
                     for command in console:
                         server.console(command)
                     for action in actions:
-                        client.tell(action)
-                        verb, *rest = action.split()
-                        if verb == 'join':
-                            client.wait_join(server, rest[0])
-                            joined.append(rest[0])
-                        elif verb == 'quit':
-                            joined.remove(rest[0])
+                        client.act(server, joined, action)
                     client.wait(server, joined, STEP_TICKS)
                 client.end()
             finally:
@@ -440,10 +466,14 @@ def sides(name, binary=None):
 VANILLA_ATTEMPTS = 5
 
 
-def one_player(name, script, shown, check, scope, step_seconds=4.0, facts=None, *, fast=False):
+def one_player(name, script, shown, check, scope, step_seconds=4.0, facts=None, *, fast=False, share=False,
+               after_setup_rate=None, exact_steps=()):
     """A harness of one player, Alice: on each server she joins, then runs `script`, a list of (step, client
-    actions) that each last `step_seconds` at the default 20 ticks a second. With fast=True, scripts independent of wall
-    time share the flat template and run those same ticks at 80 ticks a second.
+    actions) that each last `step_seconds` at the default 20 ticks a second. With share=True, each server gets a copy
+    of the run-keyed pristine flat template. With fast=True, scripts independent of wall time share that template and
+    run those same ticks at 80 ticks a second. If the first step sets its own tick rate, `after_setup_rate`
+    schedules clock queries after that step without changing the server rate or the minimum tick count.
+    Consecutive `exact_steps` run frozen with exactly that many ticks between actions.
     The lines `shown(transcript)` keeps must match vanilla's exactly, and
     `check(vanilla's shown lines, vanilla's transcript)` returns why vanilla's run is no proof (the script did
     not run), or None. `facts(server)`, if given, gathers diagnostics from the console while Alice is still there,
@@ -452,6 +482,7 @@ def one_player(name, script, shown, check, scope, step_seconds=4.0, facts=None, 
     the transcript the client wrote just before them."""
     lock, build, vanilla_server, horizon_server, client = sides(name)
     ticks = round(step_seconds * 20)
+    rate = 80 if fast else None
 
     def sample(server, lines, expected):
         """`facts(server)` when the transcript `lines` calls for it (see above), else None."""
@@ -464,26 +495,46 @@ def one_player(name, script, shown, check, scope, step_seconds=4.0, facts=None, 
     def run(label, server_command, world, expected=None):
         directory = build / label
         port = server_dir(directory, world)
+        if exact_steps:
+            # Keep the harness's tick commands out of the operator's chat.
+            # Player commands still reply normally, including while frozen.
+            with (directory / 'server.properties').open('a', encoding='iso-8859-1') as properties:
+                properties.write('broadcast-console-to-ops=false\n')
         out = build / f'{label}.txt'
         out.unlink(missing_ok=True)
         snapshot = None
         server = Server(server_command, directory, label)
         try:
             server.wait_for(r'Done \(')
-            if fast:
-                server.console('tick rate 80')
+            if rate:
+                server.console(f'tick rate {rate}')
             with (build / f'{label}-client.log').open('w') as log:
                 session = Client(client, port, out, log)
                 try:
                     for line in ['players on', 'state on', 'step joins', 'join Alice']:
                         session.tell(line)
                     server.wait_for(r'Alice joined the game', timeout=120)
-                    session.wait(server, ['Alice'], ticks)
+                    joined = ['Alice']
+                    session.wait(server, joined, ticks, rate=rate)
+                    frozen_at = None
+                    poll_rate = rate
                     for step, actions in script:
+                        if step in exact_steps and frozen_at is None:
+                            server.console('tick freeze')
+                            frozen_at = game_time(server)
+                        elif step not in exact_steps and frozen_at is not None:
+                            server.console('tick unfreeze')
+                            frozen_at = None
                         session.tell(f'step {step}')
                         for action in actions:
-                            session.tell(action)
-                        session.wait(server, ['Alice'], ticks)
+                            session.act(server, joined, action)
+                        if frozen_at is None:
+                            session.wait(server, joined, ticks, rate=poll_rate)
+                        else:
+                            frozen_at = session.frozen_step(server, joined, frozen_at, ticks)
+                        poll_rate = after_setup_rate or rate
+                    if frozen_at is not None:
+                        server.console('tick unfreeze')
                     if facts:
                         # What is compared is this snapshot, taken before the diagnostics: they can't change it.
                         try:
@@ -506,7 +557,7 @@ def one_player(name, script, shown, check, scope, step_seconds=4.0, facts=None, 
         return out.read_text(encoding='utf-8').splitlines()
 
     seen = {}
-    world = generate_world(vanilla_server, build, share=fast)
+    world = generate_world(vanilla_server, build, share=share or fast)
     # Vanilla's run is the specification only when `check` accepts it. On a loaded machine a real-time step can
     # miss its moment (a bobber that lands before the armor stand is there), so a run it rejects is made again,
     # up to VANILLA_ATTEMPTS times, before Horizon's is compared with it; Horizon's run is never retried.
