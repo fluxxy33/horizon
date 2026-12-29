@@ -2,7 +2,8 @@
 
 `tools/tuned_build.py` builds the release's four programs with a recording of how they run (profile-guided
 optimisation). Rust then knows which code runs often and which never does, and compiles each accordingly. The code and
-the release profile stay the same, and so does the world the game makes. The release workflow doesn't use it.
+the release profile stay the same, and so does the world the game makes. The Nightlies for Linux x64 and Windows x64 use it
+when a recording is stored ([below](#in-the-nightlies)).
 
 ```sh
 rustup component add llvm-tools
@@ -21,13 +22,73 @@ folder, and not beside `tools/server_bench.py`: they share folders. It needs the
 3. It builds the programs again with the recording. Only this step counts for players, and it is shorter than a normal
    release build, since code that never ran gets less work.
 
-A recording can be made on Linux and macOS, not on Windows: `server_bench.py` needs `ps`.
+Make the recording on the system the build is for. Rust names functions differently on Windows than on Linux, so a
+recording from one doesn't fit the other as it is. A Linux recording with its names translated gained
+less on Windows than one made there.
 
-`--recording target/tuned/play.profdata` (in the same `tuned` folder as above) skips the first two steps. The build uses a
-copy in `used`, named after its content, so another recording always compiles again.
+### With a stored recording
 
-A recording finds a function by its name, and Cargo changes the names in a crate when its version, features, dependencies or profile
-change, or the Rust version does. Those crates are then compiled as if there were no recording for them, without an error.
+`--recording F` skips the first two steps, so the tuned build takes about as long as a normal one. `F` is the `play.profdata`
+(in the same `tuned` folder as above) of this commit or an earlier one. Keep it somewhere and use it for the next builds.
+
+A recording finds a function by its name and the shape of its code. Cargo changes the names in a crate when its version,
+features, dependencies or profile change, and in every crate that uses it. After 12 hours and 123 commits only 38% of the
+functions that ran still had their counts. So the tool first corrects the names (`tools/recording_fit.py`), and then 95% had
+them. For that, Cargo goes through the build once without compiling anything: 15 seconds on 4 cores.
+
+A function whose code changed is compiled as in a normal build, so a recording gains less with time. The functions that run
+most change most too:
+
+| Age of the recording, Linux | Functions that ran and still had counts | Their share of all counts |
+| --- | --- | --- |
+| 12 hours, 123 commits | 95% | 82% |
+| 6 days, 2,111 commits | 80% | 51% |
+| 1 day, but from before the largest crates were built in 16 units | 41% | 53% |
+| 7 days, and from before that change | 35% | 33% |
+
+With the last one, `/pregen` was as fast as in a normal build, where the first one took 3 to 5% less processor time (commit
+`8833746f2c`, two machines, 5 runs each). Neither was slower on average. So make a new recording about every week, after a
+change of the release profile, and always for a new version of Rust: the tool stops when the recording is from another
+version, or from another system. The build uses a copy in `used`, named after its content, so another recording always
+compiles again.
+
+Measured with a recording 104 commits old, on GitHub's machines with 4 cores, commit `8cd4cdeea1`, on 2026-12-28. Both builds
+ran one after the other on the same machine. The build time is for the whole tool, the correction included. These
+builds had counts for 93% of the functions: a mistake in the correction was fixed after them.
+
+| | Release build | Tuned build with a stored recording |
+| --- | --- | --- |
+| Build time, Linux, two machines | 25 min 11 s, 22 min 11 s | 22 min 9 s, 19 min 57 s |
+| Build time, Windows, two machines | 48 min 0 s, 53 min 7 s | 42 min 24 s, 45 min 52 s |
+| Game file, Linux and Windows | 280 MB, 239 MB | 239 MB, 207 MB |
+| `/pregen` 71x71, processor ms per chunk, Linux, two machines | 8.5, 5.9 | 7.7, 5.7 |
+| The same on Windows, two machines | 8.6, 8.8 | 7.9, 8.0 |
+| 10 bots among mobs, ms per tick, Linux, two machines | 11.3, 9.3 | 11.0, 8.3 |
+| The same on Windows, two machines | 13.6, 16.0 | 11.7, 14.2 |
+
+Speeds are the mean of 5 runs, and the two games took turns. The runs of the mobs overlap on all four machines, so take
+them as a hint. All of 5,929 chunks from one seed had the same blocks and biomes.
+
+### In the Nightlies
+
+`game-build.yml` builds Linux x64 and Windows x64 with the recordings that `tools/ci/recordings.json` names. They are files
+of this repository's release `recordings`, and the build only uses one with the right SHA-256. It makes a normal build, and
+says why in a warning, when none is stored, when it is from another version of Rust, when it doesn't download or can't be
+read, or when the tuned build fails or takes too long. So a recording can never stop a Nightly. To go back to normal builds,
+take the entry out.
+
+To store a new one, on each of the two systems:
+
+1. Run `python3 tools/tuned_build.py` on an up to date main.
+2. Run `python3 tools/ci/recording.py pack linux target/tuned/play.profdata` (or `pack windows`). It packs the recording and
+   changes `recordings.json`.
+3. Upload the packed file to the release `recordings`, and open a pull request with the change of `recordings.json`.
+
+Do it about every week, after a change of the release profile, and for each new version of Rust. The build warns when the
+recording is over 7 days old. A recording holds function names and counts. It decides how Rust compiles the code and not what
+the code does.
+
+The other systems, the Linux server archive and the SDK that native mods run on are still normal builds.
 
 ## What it gains
 
@@ -50,8 +111,30 @@ All of 3,249 chunks from one seed had the same blocks and biomes. Things that th
 the Nether, an explosion of 3,072 TNT, zombies fighting iron golems, flowing water. The frame rate was the same, but the
 test machine draws in software, so a real graphics card may show something else.
 
-The recording costs more than it saves once: step 1 took 14 min 46 s and 16.8 GB (so 16 GB need swap), step 2 about 8
-minutes.
+The recording costs more than it saves once: step 1 takes about 19 minutes and step 2 about 5. Step 1 compiles the game's
+two largest crates one after the other. Both at once took 15 minutes, but 17.4 GB. The whole tool now needs about 10 GB
+(commit `5bec7ec909`).
+
+### On Windows
+
+Windows x64 on GitHub's `windows-latest` (4 cores), Rust 1.99.1, commit `5bec7ec909`, on 2026-12-27, with a recording made
+on Windows. Each build was timed once. The two games took turns, on two machines. Speeds are the middle of 5 runs.
+
+| | Release build | Tuned build |
+| --- | --- | --- |
+| Build time (tuned: step 3 only) | 41 min | 36 min |
+| Peak memory of the build | 15.9 GB | 15.4 GB |
+| Game file | 238 MB | 202 MB |
+| `/pregen` 71x71, chunks per second, machine 1 | 799 | 859 |
+| The same on machine 2 | 447 | 475 |
+| 10 bots among mobs, ms per tick, machine 1 | 10.6 (8.6 to 11.8) | 8.7 (7.6 to 10.0) |
+| The same on machine 2 | 14.4 (12.3 to 17.8) | 12.5 (10.7 to 12.7) |
+
+In six such comparisons `/pregen` was 5 to 10% faster. All of 5,929 chunks from one seed had the same blocks and biomes.
+The frame rate wasn't measured, as these machines have no graphics card.
+
+The whole tool took 1 hour 47 minutes there: step 1 about 35 minutes, step 2 about 41, step 3 about 31. It used up to
+14.5 GB. That was before the scenes of step 2 ran as functions of a data pack: its game part now takes 3 minutes there, not 37.
 
 ## What it can cost
 
@@ -59,4 +142,4 @@ minutes.
   it in the tool: to `SERVER` (options of `server_bench.py`), to `FLIGHTS` (a flight in `SCENES` of
   `graphics_bench.py`) or to `SCENES` (a scene in `STRESS` of `stress_scenes.py`).
 - Native mods run on the SDK's build of the game ([native mods](native-mods.md)), which this tool doesn't build.
-- Measured on Linux x64 only.
+- Measured on Linux x64 and Windows x64 only.

@@ -87,7 +87,7 @@ fn player_list(players: &serde_json::Value, online: i64) -> Vec<Text> {
     }
     lines
 }
-type Pings = Arc<Mutex<HashMap<String, Ping>>>;
+pub(crate) type Pings = Arc<Mutex<HashMap<String, Ping>>>;
 /// A saved server being dragged: where it is now, and the list state before it moved.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Held {
@@ -99,6 +99,14 @@ pub struct Held {
 /// Server icons by address as 64x64 RGBA (FaviconTexture), from servers.dat
 /// and then from each ping's favicon.
 type Icons = Arc<Mutex<HashMap<String, Arc<Vec<u8>>>>>;
+
+/// Pings the saved servers before their list is opened, so it opens with their answers.
+pub(crate) fn prefetch_pings(saves: &Path) -> Pings {
+    let file = servers_file(saves);
+    let pings = Pings::default();
+    ping_all(&servers::load(&file), &pings, &Icons::default(), &file);
+    pings
+}
 
 #[derive(Clone, Debug)]
 pub enum Screen {
@@ -895,6 +903,26 @@ impl Screen {
             packs: None,
             save_error: false,
         }
+    }
+
+    /// Keeps a server list's pings in `known`. With `show`, rows not answered yet first take
+    /// the answers `known` already has; their own pings then replace them.
+    pub(crate) fn keep_pings(&self, known: &mut Option<Pings>, show: bool) {
+        let Self::List { pings, .. } = self else {
+            return;
+        };
+        if show && let Some(known) = known {
+            // Copied first: a screen returned to shares `known`'s lock.
+            let known = known.lock().unwrap().clone();
+            for (address, ping) in pings.lock().unwrap().iter_mut() {
+                if matches!(ping, Ping::Pinging)
+                    && let Some(answer) = known.get(address)
+                {
+                    *ping = answer.clone();
+                }
+            }
+        }
+        *known = Some(pings.clone());
     }
 
     #[horizon_mod_api_macros::replaceable]
@@ -1776,8 +1804,9 @@ impl Screen {
             } => {
                 // DisconnectedScreen: the reason wraps to width - 50, rendered in the language
                 // the player has now, not the one it was resolved in.
-                let reason = reason_plain(reason);
-                let wrapped = wrap(&reason, (w.ceil() - 50.0).max(1.0), atlas);
+                let wrapped = atlas
+                    .font
+                    .split_formatted(&reason_text(reason), (w.ceil() - 50.0).max(1.0));
                 lines.set(wrapped.len());
                 let l = disconnected_layout(
                     h,
@@ -1785,9 +1814,13 @@ impl Screen {
                     retry.is_some(),
                     disconnected_extra_buttons(report, bug_report).len(),
                 );
-                centered(batch, &title.text(), l.title, rgba(170, 170, 170, 255));
+                // StringWidget and MultiLineTextWidget: white unless the component
+                // says otherwise.
+                centered(batch, &title.text(), l.title, u32::MAX);
                 for (i, line) in wrapped.iter().enumerate() {
-                    centered(batch, line, l.message + i as f32 * 9.0, u32::MAX);
+                    let x = centered_x(w, atlas.font.width_text(line));
+                    let y = l.message + i as f32 * 9.0;
+                    batch.text_styled(atlas, line, x, y, u32::MAX, true);
                 }
                 if let Some(r) = retry {
                     let now = std::time::Instant::now();
@@ -2576,11 +2609,16 @@ fn disconnected_layout(h: f32, lines: usize, retry: bool, extra: usize) -> Disco
 /// decoded again here, at the moment it draws and narrates, as `DisconnectedScreen` renders its
 /// own component every frame.
 pub fn reason_plain(reason: &Text) -> String {
+    reason_text(reason).plain()
+}
+
+/// [`reason_plain`] with the component's styles.
+fn reason_text(reason: &Text) -> Text {
     match reason.source_component() {
         // The resolver `Text::from(Value)` uses: a selector reads as its own text.
-        Some(source) => crate::component::to_text(source, &mut |s| Text::literal(s)).plain(),
+        Some(source) => crate::component::to_text(source, &mut |s| Text::literal(s)),
         // Span-only text keeps no component to resolve again: nothing in it to translate.
-        None => reason.plain(),
+        None => reason.clone(),
     }
 }
 
@@ -3061,6 +3099,90 @@ mod tests {
             [0.0, 169.0, 270.0, 11.0]
         );
         assert!(clip(bottom, (1.0, 180.0)).unwrap().mouse.is_none());
+    }
+
+    #[test]
+    fn title_screen_pings_servers_before_the_list_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let saves = dir.path().join("player/saves");
+        std::fs::create_dir_all(&saves).unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        std::fs::write(
+            servers_file(&saves),
+            server_file_bytes(&[("Server", &address)], false),
+        )
+        .unwrap();
+        let mut title = crate::title::Title::new(saves, dir.path(), "");
+        title.skip_multiplayer_warning = true;
+
+        title.poll_backup();
+        // Hang up on the status ping and its legacy fallback. Later pings connect but
+        // get no answer, so only the title's own ping can settle the row below.
+        let (sent, accepted) = std::sync::mpsc::channel();
+        let server = listener.try_clone().unwrap();
+        std::thread::spawn(move || {
+            for _ in 0..2 {
+                drop(server.accept().unwrap());
+                sent.send(()).unwrap();
+            }
+        });
+        for _ in 0..2 {
+            accepted.recv_timeout(Duration::from_secs(10)).unwrap();
+        }
+        let known = title.known_pings.clone().unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while matches!(known.lock().unwrap()[&address], Ping::Pinging) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the ping never settled"
+            );
+            std::thread::yield_now();
+        }
+
+        title.open_server_list();
+        let crate::title::Mode::Multiplayer(Screen::List { pings, .. }) = &title.mode else {
+            panic!("expected the server list");
+        };
+        assert!(matches!(pings.lock().unwrap()[&address], Ping::Failed(_)));
+        // Refresh asks again from the start.
+        title.refresh_servers();
+        let crate::title::Mode::Multiplayer(Screen::List { pings, .. }) = &title.mode else {
+            panic!("expected the server list");
+        };
+        assert!(matches!(pings.lock().unwrap()[&address], Ping::Pinging));
+        assert!(Arc::ptr_eq(title.known_pings.as_ref().unwrap(), pings));
+    }
+
+    #[test]
+    fn an_online_session_pings_only_once_its_account_allows_multiplayer() {
+        let dir = tempfile::tempdir().unwrap();
+        let saves = dir.path().join("player/saves");
+        std::fs::create_dir_all(&saves).unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        std::fs::write(
+            servers_file(&saves),
+            server_file_bytes(&[("Server", &address)], false),
+        )
+        .unwrap();
+        let mut title = crate::title::Title::new(saves, dir.path(), "");
+        let mut status = crate::ban_notice::AccountStatus::default();
+        status.properties.servers_allowed = false;
+
+        title.prefetch_server_pings(true, None);
+        title.prefetch_server_pings(true, Some(status.clone()));
+        assert!(title.known_pings.is_none());
+        listener.set_nonblocking(true).unwrap();
+        assert!(listener.accept().is_err());
+
+        listener.set_nonblocking(false).unwrap();
+        status.properties.servers_allowed = true;
+        title.prefetch_server_pings(true, Some(status.clone()));
+        let started = title.known_pings.clone().unwrap();
+        listener.accept().unwrap();
+        title.prefetch_server_pings(true, Some(status));
+        assert!(Arc::ptr_eq(title.known_pings.as_ref().unwrap(), &started));
     }
 
     #[test]
