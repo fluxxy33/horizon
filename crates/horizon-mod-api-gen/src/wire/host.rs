@@ -647,7 +647,7 @@ impl Cx {
                 .any(|(_, t)| !matches!(t, Ty::Dyn(..)) && has_frame(t) && !supported_resource(t))
             || m.params
                 .iter()
-                .any(|(_, t)| matches!(t, Ty::Ref(_, true)) && !mutable_scalar(t))
+                .any(|(_, t)| matches!(t, Ty::Ref(_, true)) && !mutable_writeback(types, t))
             || m.params.iter().any(|(_, t)| {
                 (lifetime_def(types, t)
                     && (super::calls::snapshot(types, t, "p").is_none()
@@ -721,7 +721,11 @@ impl Cx {
                 } else {
                     held(types, ty).unwrap()
                 },
-                mutable = if mutable_scalar(ty) { "mut " } else { "" }
+                mutable = if mutable_writeback(types, ty) {
+                    "mut "
+                } else {
+                    ""
+                }
             )
             .unwrap();
             let arg = match ty {
@@ -750,7 +754,7 @@ impl Cx {
             "out.put_owned(answer);".into()
         };
         for (i, (_, ty)) in m.params.iter().enumerate() {
-            if mutable_scalar(ty) {
+            if mutable_writeback(types, ty) {
                 write!(answer, "out.put(&p{i});").unwrap();
             }
         }
@@ -991,6 +995,29 @@ impl Cx {
                             for leaf in leaves {
                                 let local = format!("b_{}", leaf.local);
                                 backs.push(local.clone());
+                                // A pipeline registration appends to the list it was shown.
+                                // take_back on the entire Vec would discard an older guest's
+                                // additions if even one earlier pipeline had an unseen field.
+                                if m.owner == "Hooks"
+                                    && m.name == "register_render_pipelines"
+                                    && leaf.path.ends_with(".pipelines")
+                                {
+                                    let path = &leaf.path;
+                                    write!(
+                                        take,
+                                        "let {local}: {} = r.take()?;
+                                         let known = r.known_of({path}.as_slice())?;
+                                         let sent = known.as_deref().unwrap_or({path}.as_slice());
+                                         if !{local}.starts_with(sent) {{
+                                             return Err(WireError::Invalid(\"changed pipeline registration prefix\"));
+                                         }}
+                                         let {local} = {local}.into_iter().skip(sent.len());",
+                                        leaf.owned
+                                    )
+                                    .unwrap();
+                                    write!(apply, "{path}.extend({local});").unwrap();
+                                    continue;
+                                }
                                 if leaf.view
                                     && let Some(reply) = &tick_reply
                                 {
@@ -1088,6 +1115,13 @@ impl Cx {
                                     held(types, ty).unwrap()
                                 )
                                 .unwrap();
+                                if is_storage_page_ref(types, ty) {
+                                    write!(
+                                        take,
+                                        "if b{i}.limit() != p{i}.limit() {{ return Err(WireError::Invalid(\"a storage page changed its limit\")); }}"
+                                    )
+                                    .unwrap();
+                                }
                                 write!(apply, "*p{i} = b{i};").unwrap();
                             }
                         }

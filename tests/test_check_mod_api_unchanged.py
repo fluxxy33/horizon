@@ -4,7 +4,7 @@ import io
 from hashlib import sha256
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import shutil
 import subprocess
 import tempfile
@@ -718,6 +718,35 @@ class CompareTests(unittest.TestCase):
             with self.subTest(label=label):
                 self.assertEqual(compare(changed), 1)
 
+    def test_wiring_an_existing_held_unsupported_stub_keeps_its_signature_and_dispatch(self):
+        arm = ('1048406784 => { let receiver = crate::wire::guest::handler::<dyn crate :: Slots '
+               '< crate :: Item >>(input.take()?)?; let answer = receiver.owner(); '
+               'out.put_owned(answer);  }\n')
+        base = ('impl crate :: Slots < crate :: Item > for crate::wire::guest::Held {\n'
+                'fn owner(&self) { crate::wire::guest::unsupported("Slots<Item>::owner") }'
+                'fn read(&self) { w.put(&self.0); let r = host_import!('
+                '"held-Slots<Item>::read#1234567890abcdef", 0u32, w); }}\n'
+                'pub fn hook(id: u32, input: Reader) {\nmatch id {\n' + arm
+                + '_ => return Err(Invalid)\n}}\n')
+        head = base.replace(
+            'crate::wire::guest::unsupported("Slots<Item>::owner")',
+            'w.put(&self.0); let r = host_import!("held-Slots<Item>::owner#1234567890abcdef", 0u32, w);',
+        )
+        old = {"wire_guest_generated.rs": base}
+
+        def compare(text):
+            return self.run_compare(old, {"wire_guest_generated.rs": text}, allow_added=True)[0]
+
+        self.assertEqual(compare(head), 0)
+        for label, changed in {
+            "changed signature": head.replace("fn owner(&self)", "fn owner(&self, extra: u32)"),
+            "changed dispatch": head.replace("let answer = receiver.owner();", "let answer = receiver.read();"),
+            "missing self id": head.replace("w.put(&self.0); ", "", 1),
+            "wrong import": head.replace("held-Slots<Item>::owner", "Other::owner"),
+        }.items():
+            with self.subTest(label=label):
+                self.assertEqual(compare(changed), 1)
+
     def test_a_changed_existing_arm_beside_an_added_hook_fails(self):
         cases = {
             "an existing arm's text": ((857, 859, 863, 862), lambda text: text.replace("out.put(&p1.visible);", "")),
@@ -1246,6 +1275,25 @@ class CompareTests(unittest.TestCase):
                                      {"hook-notes.md": "see /work/head/x"}, base_root="/tmp/base",
                                      head_root="/work/head")
         self.assertEqual(status, 0)
+
+    def test_a_windows_source_folder_in_a_rust_string_does_not_count_as_a_difference(self):
+        def generated(root):
+            # As `parts::registration_source` writes a joined path with `{:?}`.
+            path = f"{root / 'crates'}/horizon-mod-api/src/parts\\existing.rs".replace("\\", "\\\\")
+            return {gate.PARTS_REGISTRATION: f'#[path = "{path}"] mod existing;\n'}
+        base_root = PureWindowsPath(r"C:\Temp\base")
+        # A checkout can be a drive's root, whose own path ends in the separator.
+        for head_root in (PureWindowsPath(r"D:\horizon"), PureWindowsPath("D:\\")):
+            with self.subTest(head_root=head_root):
+                status, text = self.run_compare(generated(base_root), generated(head_root), base_root=base_root,
+                                                head_root=head_root)
+                self.assertEqual(status, 0, text)
+                # Spelled as on Linux, so `PARTS_MODULE` recognises a new module too.
+                with tempfile.TemporaryDirectory() as folder:
+                    file = Path(folder) / gate.PARTS_REGISTRATION
+                    file.write_text(generated(head_root)[gate.PARTS_REGISTRATION], encoding="utf-8")
+                    line = gate.read_text(file, [head_root]).rstrip()
+                self.assertEqual(gate.PARTS_MODULE.match("+" + line)[1], "existing")
 
     def test_summary_lists_are_capped(self):
         added = [(f"game::p{i:03}", "fn", "") for i in range(100)]

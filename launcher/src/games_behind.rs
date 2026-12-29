@@ -154,6 +154,8 @@ impl Launcher {
         self.run_ended(Some(game.run), &game.vars);
         if self.client.is_none() && self.starting_client.is_none() {
             self.come_back(cx);
+            // A game in front, or starting, may not have read its own yet; its end sees to them.
+            self.discard_unread_sessions();
         }
         self.update_registry_after_exit();
         let home = game.home.unwrap_or_else(backend::game_home);
