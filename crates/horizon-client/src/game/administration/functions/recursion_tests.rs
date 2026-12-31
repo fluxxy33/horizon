@@ -123,3 +123,22 @@ fn a_function_tag_condition_stops_at_its_first_return() {
         [Some(1), None, Some(1)]
     );
 }
+
+#[test]
+#[ignore = "daily"]
+fn debug_function_is_refused_as_a_return_run() {
+    let mut resources = None;
+    let mut game = game(&mut resources);
+    add_function(
+        &mut game,
+        "t:traced",
+        &["scoreboard players add #traced t 1"],
+    );
+    game.exec = ExecState::default();
+    let source = game.player_source();
+    let error = game
+        .execute_line("return run debug function t:traced", source)
+        .unwrap_err();
+    assert_eq!(error.key, "commands.debug.function.noReturnRun");
+    assert_eq!(score(&game, "#traced"), None);
+}
