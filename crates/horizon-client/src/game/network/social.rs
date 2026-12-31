@@ -174,25 +174,42 @@ impl Game<'_> {
     /// `SocialInteractionsScreen.showPage`: the current tab and its search results.
     pub(super) fn social_view(&mut self) -> SocialView {
         let (mut players, me) = self.social_players();
-        for p in &players {
-            // Kept after a player leaves, for the hidden ones: their number has an end.
-            if self.social.names.len() < MOST_SOCIAL_NAMES
-                || self.social.names.contains_key(&p.uuid)
-                || self.social.hidden.contains(&p.uuid)
-            {
-                self.social.names.insert(p.uuid, p.name.clone());
-            }
+        // `ClientPacketListener.getOnlinePlayerIds` has the players the tab list leaves out,
+        // and `getSeenPlayers` those who left.
+        let mut left = Vec::new();
+        if let Some(r) = &self.remote {
+            let unlisted = r
+                .tab_players
+                .values()
+                .filter(|p| !r.listed.contains(&p.uuid));
+            players.extend(unlisted.cloned());
+            let seen = r.seen_players.iter().map(|(&id, name)| (id, name.clone()));
+            left.extend(seen.filter(|(id, _)| !r.tab_players.contains_key(id)));
         }
         // `SocialInteractionsPlayerList.addOnlinePlayers` and `countAllPlayersExceptMe`
         // leave out the local player, even before anyone else has joined.
         players.retain(|p| p.uuid != me);
+        left.retain(|(id, _)| *id != me);
+        let online_names = players.iter().map(|p| (p.uuid, &p.name));
+        for (id, name) in online_names.chain(left.iter().map(|(id, name)| (*id, name))) {
+            // Kept after a player leaves, for the hidden ones: their number has an end.
+            if self.social.names.len() < MOST_SOCIAL_NAMES
+                || self.social.names.contains_key(&id)
+                || self.social.hidden.contains(&id)
+            {
+                self.social.names.insert(id, name.clone());
+            }
+        }
         let hidden = self.social.hidden.clone();
         let search = self.social.search.value.to_lowercase();
         let mut entries: Vec<Entry> = Vec::new();
         let online = |id: u128| players.iter().find(|p| p.uuid == id);
         let page = self.social.page;
         let ids: Vec<u128> = match page {
-            Page::All => players.iter().map(|p| p.uuid).collect(),
+            Page::All => {
+                let left = left.iter().map(|(id, _)| *id);
+                players.iter().map(|p| p.uuid).chain(left).collect()
+            }
             Page::Hidden => hidden.iter().copied().collect(),
             // `SocialInteractionsScreen.showPage`'s BLOCKED tab: the online
             // players the account has blocked outside the game
@@ -233,7 +250,7 @@ impl Game<'_> {
             search: self.social.search.value.clone(),
             entries,
             server_name: self.social_server_name(),
-            other_players: players.len(),
+            other_players: players.len() + left.len(),
             scroll: self.social.scroll,
         }
     }
