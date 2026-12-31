@@ -94,8 +94,8 @@ impl State {
     }
 }
 /// The biome registry of the prepared resources, by the name each is shown
-/// under: `Registry.listElements` sorted with a locale collator, which for
-/// these names is a case-insensitive order with the id breaking ties.
+/// under: `Registry.listElements` sorted with a locale collator ([`collation_key`]),
+/// the id breaking ties.
 fn load(root: &Path) -> Vec<Biome> {
     let Ok(text) = std::fs::read_to_string(root.join("worldgen/biomes.json")) else {
         return Vec::new();
@@ -115,8 +115,34 @@ fn load(root: &Path) -> Vec<Biome> {
                 .collect()
         })
         .unwrap_or_default();
-    biomes.sort_by_cached_key(|biome| (biome.name.to_lowercase(), biome.id.clone()));
+    biomes.sort_by_cached_key(|biome| (collation_key(&biome.name), biome.id.clone()));
     biomes
+}
+/// `name` as ICU's root collation orders it first: without case, an accented Latin letter
+/// beside its base letter ("Île" among the I's, not after "Zone").
+/// shortcut: Latin-1 and œ only, use a collation crate if other scripts need their own order.
+fn collation_key(name: &str) -> String {
+    let mut key = String::with_capacity(name.len());
+    for c in name.chars().flat_map(char::to_lowercase) {
+        key.push_str(match c {
+            'à'..='å' => "a",
+            'æ' => "ae",
+            'ç' => "c",
+            'è'..='ë' => "e",
+            'ì'..='ï' => "i",
+            'ñ' => "n",
+            'ò'..='ö' | 'ø' => "o",
+            'œ' => "oe",
+            'ß' => "ss",
+            'ù'..='ü' => "u",
+            'ý' | 'ÿ' => "y",
+            _ => {
+                key.push(c);
+                continue;
+            }
+        });
+    }
+    key
 }
 /// `Identifier.toLanguageKey("biome")`: `biome.<namespace>.<path>` with the
 /// path's separators turned into dots. An id the language has no name for is
@@ -346,4 +372,24 @@ pub(super) fn draw(
         content,
         state.scroll.amount,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::collation_key;
+
+    /// The order `Collator.getInstance(Locale.FRENCH)` gives these names.
+    #[test]
+    fn accented_names_sort_beside_their_base_letter() {
+        let mut names = [
+            "Zone", "île", "Océan", "Éden", "Jungle", "Forêt", "Fort", "plaine",
+        ];
+        names.sort_by_cached_key(|name| collation_key(name));
+        assert_eq!(
+            names,
+            [
+                "Éden", "Forêt", "Fort", "île", "Jungle", "Océan", "plaine", "Zone"
+            ]
+        );
+    }
 }
