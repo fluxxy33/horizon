@@ -1098,6 +1098,7 @@ pub(crate) fn run_with(
             horizon_client::options_file::V::Bool(false),
         );
         early_settings.save(&Game::options_path());
+        options.window_size = window_size(&early_settings, options.window_size);
     }
     // Minecraft's constructor opens the narrator; a server has none.
     if options.execution_role.is_client() && options.agent_session.is_none() {
