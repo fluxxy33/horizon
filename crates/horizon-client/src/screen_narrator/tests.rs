@@ -352,9 +352,8 @@ fn a_grid_narrates_the_cells_column_and_row() {
     let screen = ScreenInfo::new("container", "Stonecutter");
     let list = widgets::key_of(&"recipes");
     let items = |count: usize, hovered: usize| {
-        let mut items = vec![
-            Narratable::grid(4, count, Some(hovered), [52.0, 15.0, 64.0, 54.0]).key(list),
-        ];
+        let mut items =
+            vec![Narratable::grid(4, count, Some(hovered), [52.0, 15.0, 64.0, 54.0]).key(list)];
         items.extend((0..count).map(|i| {
             let (x, y) = (52.0 + (i % 4) as f32 * 16.0, 15.0 + (i / 4) as f32 * 18.0);
             Narratable::named(format!("Recipe {i}"), [x, y, 16.0, 18.0], true)
@@ -374,7 +373,10 @@ fn a_grid_narrates_the_cells_column_and_row() {
     h.cursor = (70.0, 20.0);
     h.at(6000).mouse_moved();
     let said = h.draw(6751, &screen, &items(2, 1)).concat();
-    assert!(said.contains("narrator.position.grid(2, 2, 1, 1)"), "{said}");
+    assert!(
+        said.contains("narrator.position.grid(2, 2, 1, 1)"),
+        "{said}"
+    );
 }
 
 #[test]
