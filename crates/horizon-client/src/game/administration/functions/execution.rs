@@ -48,6 +48,7 @@ impl Game<'_> {
     }
     fn run_function_by_id(&mut self, id: &str, args: Option<&Tag>, source: Source) {
         self.exec.commands = 0;
+        self.exec.limit = None;
         if let Some(f) = self.fns.store.functions.get(id).cloned() {
             // `ServerFunctionManager.execute` logs a function that failed to
             // instantiate or run; its lines' own failures stay silent.
@@ -182,13 +183,7 @@ impl Game<'_> {
             if self.exec.returned.is_some() {
                 break;
             }
-            if self.exec.commands
-                > self
-                    .ui
-                    .rules
-                    .int_at(horizon_client::gamerules::vanilla::MAX_COMMAND_SEQUENCE_LENGTH)
-                    .max(1) as u32
-            {
+            if self.exec.commands > self.command_limit() {
                 break;
             }
         }
@@ -451,11 +446,7 @@ impl Game<'_> {
         if name.starts_with('#') || self.fns.store.functions.get(name)?.is_macro() {
             return None;
         }
-        let limit = self
-            .ui
-            .rules
-            .int_at(horizon_client::gamerules::vanilla::MAX_COMMAND_SEQUENCE_LENGTH)
-            .max(1) as u32;
+        let limit = self.command_limit();
         if sources.len() > limit.saturating_sub(self.exec.commands) as usize {
             return None;
         }

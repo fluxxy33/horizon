@@ -159,6 +159,24 @@ fn conversion_journal_refuses_biome_region_adoption() {
     assert_eq!(std::fs::read(&file).unwrap(), before);
 }
 
+/// `validateAndCreateAccess`: a world holding a symbolic link is not accessed, so not edited.
+#[cfg(unix)]
+#[test]
+fn a_world_holding_a_symbolic_link_is_not_edited() {
+    let mut f = Fixture::new();
+    f.world("World", "World");
+    f.title.enter_singleplayer();
+    f.title.select_world_at(240.0, 60.0, (480.0, 262.0));
+    let link = f.title.saves.join("World/link");
+    std::os::unix::fs::symlink(&f.title.saves, link).unwrap();
+    f.click(&lang::get_or("selectWorld.edit", "Edit"));
+    assert!(matches!(f.title.mode, Mode::Select { .. }));
+    assert!(matches!(
+        f.title.pending_toast.take(),
+        Some(WorldToast::AccessFailure(_))
+    ));
+}
+
 /// `WorldListEntry.editWorld` and `EditWorldScreen.onRename`: a world another instance opened
 /// meanwhile shows the access toast on the list, before its screen opens or once it is renamed.
 #[test]

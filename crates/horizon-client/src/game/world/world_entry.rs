@@ -1401,6 +1401,7 @@ impl Game<'_> {
         self.adv.tree = advancements;
         self.sync_advancement_registries();
         self.adv.reset_tree();
+        self.warn_unknown_advancements();
         self.announce_data_bound(mod_api::TagsUpdateCause::ServerDataLoad { reload: true });
         self.announce_loot_tables_all_loaded(true);
         self.resolve_enchantment_answers();

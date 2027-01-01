@@ -385,6 +385,7 @@ impl Game<'_> {
                     ..base
                 };
                 self.exec.commands = 0;
+                self.exec.limit = None;
                 let _ = self.run_function(&function, None, source);
             }
             None => log::error!("Test Batch failed for non-existent function {id}"),
