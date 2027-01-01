@@ -418,7 +418,10 @@ impl Title {
                                     &self.saves.join(&world.folder),
                                 )
                                 .map_err(|e| e.to_string()),
-                                Ok(links) => Err(format!("symbolic links: {links:?}")),
+                                Ok(_) => {
+                                    self.warn_of_symlinks(self.mode.clone());
+                                    return Action::None;
+                                }
                                 Err(error) => Err(error.to_string()),
                             };
                         match access {
