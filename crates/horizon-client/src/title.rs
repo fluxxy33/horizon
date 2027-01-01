@@ -413,6 +413,8 @@ pub enum Action {
     Language,
     /// The Mods screen.
     Mods,
+    /// AccessibilityOnboardingScreen's Narrator button.
+    Narrator,
     /// AccessibilityOnboardingScreen's Music & Sounds button.
     Sounds,
     /// The title's bottom text (`PlainTextButton`): `CreditsAndAttributionScreen`.
