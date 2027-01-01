@@ -120,7 +120,10 @@ impl Game<'_> {
     /// takes the carried stack.
     fn slot_gives_and_takes(&mut self, slot: usize) -> (bool, bool) {
         let question = (slot, self.slot_view(slot), self.carried.clone());
-        if let SlotRules(Some((asked, answer))) = &self.slot_rules
+        // An anvil's answer also depends on the player's levels.
+        let anvil = stations::Kind::Anvil;
+        if self.station.as_ref().is_none_or(|s| s.kind != anvil)
+            && let SlotRules(Some((asked, answer))) = &self.slot_rules
             && *asked == question
         {
             return *answer;

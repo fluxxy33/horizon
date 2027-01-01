@@ -121,6 +121,14 @@ fn contains([x, y, w, h]: [f32; 4], (cx, cy): (f32, f32)) -> bool {
     cx >= x && cy >= y && cx < x + w && cy < y + h
 }
 
+/// Where a click focuses `n`: a `SlotWidget` is 18 by 18 around its item.
+fn click_rect(n: &Narratable) -> [f32; 4] {
+    match (&n.what, n.rect) {
+        (What::Slot { .. }, [x, y, w, h]) => [x - 1.0, y - 1.0, w + 2.0, h + 2.0],
+        (_, rect) => rect,
+    }
+}
+
 fn same_rect(a: [f32; 4], b: [f32; 4]) -> bool {
     a.iter().zip(b).all(|(p, q)| (p - q).abs() < 0.5)
 }
@@ -564,7 +572,7 @@ impl ScreenNarrator {
         let child = items.iter().find(|c| {
             c.parent.is_some_and(|(list, _)| list == key)
                 && c.is_active()
-                && contains(c.rect, cursor)
+                && contains(click_rect(c), cursor)
         });
         Some(child.map_or(key, Narratable::identity))
     }
