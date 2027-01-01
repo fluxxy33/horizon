@@ -1,0 +1,1 @@
+parity(items): a stack that removes max_stack_size holds one in the creative menu, mob and mod inventories

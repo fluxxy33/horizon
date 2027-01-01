@@ -1,0 +1,1 @@
+parity(mobs): a click saddles and harnesses by the equippable component

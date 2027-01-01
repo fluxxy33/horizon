@@ -1,0 +1,1 @@
+parity(mobs): shears take equipment off by its equippable component

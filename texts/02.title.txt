@@ -1,0 +1,1 @@
+parity(trading): Repeat Recipe/Trade repeats the clicked offer, and works from a mouse button

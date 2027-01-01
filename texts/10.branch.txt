@@ -1,0 +1,1 @@
+parity/equip-any-mob-by-click

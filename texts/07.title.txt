@@ -1,0 +1,1 @@
+parity(mobs): a wolf wears and repairs armor by the stack's components

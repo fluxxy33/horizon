@@ -1,0 +1,1 @@
+parity/removed-component-tooltips

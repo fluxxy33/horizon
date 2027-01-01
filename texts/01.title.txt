@@ -1,0 +1,1 @@
+bug(launcher): a waiting mod update stays shown while its site cannot be asked
