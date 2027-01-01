@@ -376,9 +376,9 @@ impl Game<'_> {
             .ok();
     }
     /// `PlayerAdvancements.applyFrom`'s warnings, as the progress loads and at each reload.
-    pub(super) fn warn_unknown_advancements(&self) {
+    pub(super) fn warn_unknown_advancements(&self, tree: &Tree) {
         if let Some(path) = self.adv_path() {
-            self.adv.progress.warn_unknown(&self.adv.tree, &path);
+            self.adv.progress.warn_unknown(tree, &path);
         }
     }
     pub(super) fn load_advancements(&mut self) {
@@ -400,7 +400,7 @@ impl Game<'_> {
         // The known recipes are the player's own (`recipeBook`), not the
         // rewards of done advancements: /recipe take sticks.
         self.adv.progress = progress;
-        self.warn_unknown_advancements();
+        self.warn_unknown_advancements(&self.adv.tree);
         self.sync_advancement_registries();
         // `PlayerAdvancements.checkForAutomaticTriggers` grants the rewards of advancements with
         // no criteria, but `Advancement.CRITERIA_CODEC` refuses such a file, so no loaded tree

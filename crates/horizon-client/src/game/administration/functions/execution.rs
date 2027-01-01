@@ -47,12 +47,10 @@ impl Game<'_> {
         }
     }
     fn run_function_by_id(&mut self, id: &str, args: Option<&Tag>, source: Source) {
-        self.exec.commands = 0;
-        self.exec.limit = None;
         if let Some(f) = self.fns.store.functions.get(id).cloned() {
             // `ServerFunctionManager.execute` logs a function that failed to
             // instantiate or run; its lines' own failures stay silent.
-            if let Err(e) = self.run_function(&f, args, source) {
+            if let Err(e) = self.with_command_frame(|game| game.run_function(&f, args, source)) {
                 log::warn!(
                     "Horizon: failed to run function {id}: {}",
                     e.message.plain()
@@ -85,7 +83,12 @@ impl Game<'_> {
             .permission
             .replace(horizon_client::command::vanilla::GAMEMASTERS);
         let callback = self.exec.callback.take();
-        let result = self.run_function(&function, None, source);
+        // A command that grants it has its own execution; a grant outside of one starts a new one.
+        let result = if self.exec.commands == 0 {
+            self.with_command_frame(|game| game.run_function(&function, None, source))
+        } else {
+            self.run_function(&function, None, source)
+        };
         self.exec.callback = callback;
         self.fns.permission = permission;
         if let Err(error) = result {
