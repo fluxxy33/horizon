@@ -1133,11 +1133,13 @@ pub(super) fn damaged_prepared(root: &std::path::Path) -> Option<String> {
 
 /// `Minecraft.<init>`'s `gameConfig.display.withSize`: options.txt's overrideWidth and
 /// overrideHeight, when both are set, are the window's size whatever the command line asked for.
+/// Past 8192 (an agent session's limit too) X11 has no such window.
 pub(super) fn window_size(settings: &Settings, asked: [u32; 2]) -> [u32; 2] {
     match ["overrideWidth", "overrideHeight"].map(|key| settings.file.int(key)) {
         [w, h] if w > 0 && h > 0 => [w as u32, h as u32],
         _ => asked,
     }
+    .map(|size| size.min(8192))
 }
 
 /// `Minecraft.<init>`: `startedCleanly` left false means the previous start
@@ -1233,6 +1235,8 @@ mod tests {
         assert_eq!(window_size(&settings, [1280, 720]), [1280, 720]);
         settings.file.set("overrideHeight", Int(900));
         assert_eq!(window_size(&settings, [1280, 720]), [1600, 900]);
+        settings.file.set("overrideWidth", Int(70_000));
+        assert_eq!(window_size(&settings, [1280, 720]), [8192, 900]);
     }
 
     #[test]
