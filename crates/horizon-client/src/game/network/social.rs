@@ -182,16 +182,24 @@ impl Game<'_> {
                 .tab_players
                 .values()
                 .filter(|p| !r.listed.contains(&p.uuid));
-            players.extend(unlisted.cloned());
-            let seen = r.seen_players.iter().map(|(&id, name)| (id, name.clone()));
-            left.extend(seen.filter(|(id, _)| !r.tab_players.contains_key(id)));
+            players.extend(unlisted.cloned().map(|mut p| {
+                if let Some(skin) = r.skins.get(&p.uuid) {
+                    p.skin = skin.clone();
+                }
+                p
+            }));
+            let seen = r.seen_players.values();
+            left.extend(
+                seen.filter(|p| !r.tab_players.contains_key(&p.uuid))
+                    .cloned(),
+            );
         }
         // `SocialInteractionsPlayerList.addOnlinePlayers` and `countAllPlayersExceptMe`
         // leave out the local player, even before anyone else has joined.
         players.retain(|p| p.uuid != me);
-        left.retain(|(id, _)| *id != me);
-        let online_names = players.iter().map(|p| (p.uuid, &p.name));
-        for (id, name) in online_names.chain(left.iter().map(|(id, name)| (*id, name))) {
+        left.retain(|p| p.uuid != me);
+        for TabPlayer { uuid, name, .. } in players.iter().chain(&left) {
+            let id = *uuid;
             // Kept after a player leaves, for the hidden ones: their number has an end.
             if self.social.names.len() < MOST_SOCIAL_NAMES
                 || self.social.names.contains_key(&id)
@@ -207,8 +215,7 @@ impl Game<'_> {
         let page = self.social.page;
         let ids: Vec<u128> = match page {
             Page::All => {
-                let left = left.iter().map(|(id, _)| *id);
-                players.iter().map(|p| p.uuid).chain(left).collect()
+                players.iter().chain(&left).map(|p| p.uuid).collect()
             }
             Page::Hidden => hidden.iter().copied().collect(),
             // `SocialInteractionsScreen.showPage`'s BLOCKED tab: the online
@@ -221,8 +228,9 @@ impl Game<'_> {
                 .collect(),
         };
         for id in ids {
-            let (name, skin, removed) = match online(id) {
-                Some(p) => (p.name.clone(), p.skin.clone(), false),
+            let gone = || left.iter().find(|p| p.uuid == id);
+            let (name, skin, removed) = match online(id).or_else(gone) {
+                Some(p) => (p.name.clone(), p.skin.clone(), online(id).is_none()),
                 None => (
                     self.social.names.get(&id).cloned().unwrap_or_default(),
                     horizon_client::tab_list::default_skin(id).to_owned(),

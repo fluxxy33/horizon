@@ -868,7 +868,7 @@ pub(super) struct Remote {
     /// Active skin and cape from the services profile when the server sent none.
     own_profile: OwnProfile,
     /// The skin texture each profile's players show, once its download is ready.
-    skins: HashMap<u128, String>,
+    pub(in crate::game) skins: HashMap<u128, String>,
     /// The resolved skins that use the slim model (`PlayerSkin.model`): the
     /// textures' `slim`, plus the local player's launcher offline skin and
     /// signed-in account skin, which `skin_textures` never holds. Kept
@@ -895,7 +895,7 @@ pub(super) struct Remote {
     /// `ClientPacketListener.seenPlayers`: the player-info entries of the
     /// players whose entity this connection has added, by name. It outlives an
     /// entity's removal and a dimension change, as vanilla's does.
-    pub(in crate::game) seen_players: HashMap<u128, String>,
+    pub(in crate::game) seen_players: HashMap<u128, horizon_client::tab_list::TabPlayer>,
     /// Entities with shared flag 6 (`Entity.isCurrentlyGlowing` on a client); mobs keep
     /// theirs in `Mob::glowing`.
     pub(super) glowing: std::collections::HashSet<i32>,

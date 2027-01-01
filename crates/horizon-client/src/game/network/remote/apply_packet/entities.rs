@@ -91,7 +91,7 @@ impl Game<'_> {
                 // ClientLevel.addEntity: a player entity whose
                 // PlayerInfo the client holds is a seen player.
                 if let Some(info) = r.tab_players.get(&p.uuid) {
-                    r.seen_players.insert(p.uuid, info.name.clone());
+                    r.seen_players.insert(p.uuid, info.clone());
                 }
                 // createEntityFromPacket: the player takes the profile of its list entry.
                 match r.players.get(&p.uuid) {
