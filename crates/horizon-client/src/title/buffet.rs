@@ -115,19 +115,31 @@ fn load(root: &Path) -> Vec<Biome> {
                 .collect()
         })
         .unwrap_or_default();
-    biomes.sort_by_cached_key(|biome| (collation_key(&biome.name), biome.id.clone()));
+    let code = lang::code();
+    biomes.sort_by_cached_key(|biome| (collation_key(&code, &biome.name), biome.id.clone()));
     biomes
 }
-/// `name` as ICU's root collation orders it first: without case, an accented Latin letter
-/// beside its base letter ("Île" among the I's, not after "Zone").
+/// `name` as ICU's collation for the game language `code` orders it first: without case, an
+/// accented Latin letter beside its base letter ("Île" among the I's, not after "Zone"), except
+/// where the language has it as a letter of its own ([`own_letters`]).
 /// shortcut: Latin-1 and œ only, use a collation crate if other scripts need their own order.
-fn collation_key(name: &str) -> String {
+fn collation_key(code: &str, name: &str) -> String {
+    let own = own_letters(code);
     let mut key = String::with_capacity(name.len());
     for c in name.chars().flat_map(char::to_lowercase) {
+        if let Some(&(_, after, place)) = own.iter().find(|(letters, ..)| letters.contains(c)) {
+            key.push(after);
+            // After every name with `after` there, in the order of the language's letters.
+            if place > 0 {
+                key.extend([char::MAX, place.into()]);
+            }
+            continue;
+        }
         key.push_str(match c {
             'à'..='å' => "a",
             'æ' => "ae",
             'ç' => "c",
+            'ð' => "d",
             'è'..='ë' => "e",
             'ì'..='ï' => "i",
             'ñ' => "n",
@@ -143,6 +155,66 @@ fn collation_key(name: &str) -> String {
         });
     }
     key
+}
+/// The letters [`collation_key`] folds that ICU gives their own place in a language: the letters,
+/// the one they come after, and their place there (0 is beside it).
+fn own_letters(code: &str) -> &'static [(&'static str, char, u8)] {
+    match code.split('_').next().unwrap_or_default() {
+        "da" => &[("æä", 'z', 1), ("øö", 'z', 2), ("å", 'z', 3), ("ü", 'y', 0)],
+        "fo" | "nn" | "no" => &[
+            ("æä", 'z', 1),
+            ("øöœ", 'z', 2),
+            ("å", 'z', 3),
+            ("ü", 'y', 0),
+        ],
+        "fi" => &[("å", 'z', 1), ("äæ", 'z', 2), ("öø", 'z', 3), ("ü", 'y', 0)],
+        "sv" => &[
+            ("å", 'z', 1),
+            ("äæ", 'z', 2),
+            ("öøœô", 'z', 3),
+            ("ü", 'y', 0),
+        ],
+        "se" => &[
+            ("á", 'a', 1),
+            ("ð", 'd', 1),
+            ("øœ", 'z', 1),
+            ("æ", 'z', 2),
+            ("å", 'z', 3),
+            ("äã", 'z', 4),
+            ("öôõ", 'z', 5),
+            ("ñ", 'n', 1),
+            ("ü", 'y', 0),
+        ],
+        "is" => &[
+            ("á", 'a', 1),
+            ("ð", 'd', 1),
+            ("é", 'e', 1),
+            ("í", 'i', 1),
+            ("ó", 'o', 1),
+            ("ú", 'u', 1),
+            ("ý", 'y', 1),
+            ("þ", 'z', 1),
+            ("æä", 'z', 2),
+            ("öø", 'z', 3),
+            ("å", 'z', 4),
+        ],
+        "et" => &[
+            ("z", 's', 1),
+            ("õ", 'w', 1),
+            ("ä", 'w', 2),
+            ("ö", 'w', 3),
+            ("ü", 'w', 4),
+        ],
+        "es" | "fil" | "gl" => &[("ñ", 'n', 1)],
+        "hu" => &[("ö", 'o', 1), ("ü", 'u', 1)],
+        "tr" | "az" => &[("ç", 'c', 1), ("ö", 'o', 1), ("ü", 'u', 1)],
+        "sq" => &[("ç", 'c', 1), ("ë", 'e', 1)],
+        "pl" => &[("ó", 'o', 1)],
+        "sk" => &[("ä", 'a', 1), ("ô", 'o', 1)],
+        "ro" => &[("â", 'a', 1), ("î", 'i', 1)],
+        "vi" => &[("â", 'a', 1), ("ê", 'e', 1), ("ô", 'o', 1)],
+        _ => &[],
+    }
 }
 /// `Identifier.toLanguageKey("biome")`: `biome.<namespace>.<path>` with the
 /// path's separators turned into dots. An id the language has no name for is
@@ -384,12 +456,31 @@ mod tests {
         let mut names = [
             "Zone", "île", "Océan", "Éden", "Jungle", "Forêt", "Fort", "plaine",
         ];
-        names.sort_by_cached_key(|name| collation_key(name));
+        names.sort_by_cached_key(|name| collation_key("fr_fr", name));
         assert_eq!(
             names,
             [
                 "Éden", "Forêt", "Fort", "île", "Jungle", "Océan", "plaine", "Zone"
             ]
         );
+    }
+
+    /// The orders ICU's `Collator.getInstance` gives these names.
+    #[test]
+    fn a_language_sorts_its_own_letters_in_their_place() {
+        let names = [
+            "Zon", "Öken", "Äng", "Ås", "Ærø", "Ny", "Ñu", "Nz", "Uz", "Über", "Oz",
+        ];
+        for (code, sorted) in [
+            ("sv_se", "Ñu Ny Nz Oz Uz Über Zon Ås Äng Ærø Öken"),
+            ("da_dk", "Ñu Ny Nz Oz Uz Über Zon Äng Ærø Öken Ås"),
+            ("et_ee", "Ærø Ås Nz Ñu Ny Oz Zon Uz Äng Öken Über"),
+            ("es_es", "Ærø Äng Ås Ny Nz Ñu Öken Oz Über Uz Zon"),
+            ("de_de", "Ærø Äng Ås Ñu Ny Nz Öken Oz Über Uz Zon"),
+        ] {
+            let mut names = names;
+            names.sort_by_cached_key(|name| collation_key(code, name));
+            assert_eq!(names.join(" "), sorted, "{code}");
+        }
     }
 }
