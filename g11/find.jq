@@ -1,0 +1,1 @@
+map(select(.pull_request==null and .title=="Opening a world writes no spawn progress in the log"))|.[0].number // empty

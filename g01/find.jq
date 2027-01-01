@@ -1,0 +1,1 @@
+map(select(.pull_request==null and .title=="Recipe book: the 26.4 names and narration are missing"))|.[0].number // empty

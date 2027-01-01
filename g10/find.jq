@@ -1,0 +1,1 @@
+map(select(.pull_request==null and .title=="Narrator: inventories, creative tabs and editor screens are not read as in vanilla"))|.[0].number // empty
