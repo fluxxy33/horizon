@@ -814,6 +814,12 @@ pub enum What {
     /// A text widget that narrates its message and nothing else
     /// (`FittingMultiLineTextWidget`, a list's `FocusableTextWidget` header).
     Text { message: String },
+    /// `SlotWidget`: its `createNarrationTitle`, and its usage while it is
+    /// focused and while it is hovered.
+    Slot {
+        title: String,
+        usage: Option<[String; 2]>,
+    },
     /// An `ObjectSelectionList` or a `TabNavigationBar`: `total` rows, the one
     /// under the mouse and the selected one.
     List {
@@ -1050,6 +1056,7 @@ impl Narratable {
             | What::Checkbox { active, .. }
             | What::EditBox { active, .. } => *active,
             What::Text { .. }
+            | What::Slot { .. }
             | What::List { .. }
             | What::ContainerList { .. }
             | What::Recipe { .. }
