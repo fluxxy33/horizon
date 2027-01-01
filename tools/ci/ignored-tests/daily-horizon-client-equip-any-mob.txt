@@ -1,0 +1,2 @@
+# An equip_on_interact item put on a mob by a click: loads prepared game data.
+horizon-client game::creatures::entity_sound_source_tests::a_click_equips_any_mob_with_an_equip_on_interact_item lib daily resources

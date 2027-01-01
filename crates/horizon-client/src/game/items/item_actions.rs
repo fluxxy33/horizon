@@ -193,6 +193,7 @@ impl Game<'_> {
             || self.interact_boat(target)
             || self.interact_cart(target)
             || self.interact_mob(target)?
+            || self.equip_clicked_mob(target)
             || self.item_interact_mob(target))
     }
 

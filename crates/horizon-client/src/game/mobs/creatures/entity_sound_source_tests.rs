@@ -395,3 +395,42 @@ fn a_slimes_attack_is_heard_at_its_feet_unless_silent() {
         }
     });
 }
+
+/// `Equippable.equipOnTarget`: a click puts an `equip_on_interact` item on any mob with the slot
+/// free, and one without the field stays in the hand.
+#[test]
+#[ignore = "daily"]
+fn a_click_equips_any_mob_with_an_equip_on_interact_item() {
+    use horizon_core::nbt::Tag;
+    fixture(|game| {
+        let index = spawn(game, "minecraft:zombie", 7);
+        let hat = |equips: bool| {
+            let mut stack = ItemStack::new("minecraft:stick", 2);
+            stack.data_mut().set_other(
+                "minecraft:equippable",
+                Some(Tag::compound([
+                    ("slot", Tag::String("head".into())),
+                    (
+                        "equip_sound",
+                        Tag::String("minecraft:block.bell.use".into()),
+                    ),
+                    ("equip_on_interact", Tag::Byte(equips.into())),
+                ])),
+            );
+            stack
+        };
+        for (equips, held) in [(false, 2), (true, 1), (true, 2)] {
+            game.inventory[0] = Some(hat(equips));
+            game.audio.capture = Some(Vec::new());
+            let put_on = held == 1;
+            assert_eq!(game.equip_clicked_mob(target(7)), put_on);
+            assert_eq!(game.inventory[0].as_ref().unwrap().count, held);
+            assert_eq!(
+                heard(game, "minecraft:block.bell.use").len(),
+                usize::from(put_on)
+            );
+        }
+        let head = horizon_client::mobs::finalize::item(&game.mobs[index], 5);
+        assert_eq!(head.as_deref(), Some("minecraft:stick"));
+    });
+}
