@@ -37,6 +37,36 @@ fn disc_fragment_shows_music_disc_line_first() {
     );
 }
 
+/// `ItemStack.addToTooltip` reads the stack's own component: one the stack removes has no line,
+/// though its item has it by default.
+#[test]
+fn a_removed_component_has_no_line() {
+    let lines = |item: &str, removed: Option<&str>| {
+        let mut stack = ItemStack::new(item, 1);
+        if let Some(id) = removed {
+            stack
+                .data_mut()
+                .set_other(id, Some(Tag::compound(Vec::<(&str, Tag)>::new())));
+        }
+        let display = tooltip_display(&stack, None);
+        let translate = |_: &str| None;
+        [
+            instrument_line(&stack, &display, &translate).is_some(),
+            bees_line(&stack, &display, &translate).is_some(),
+            honey_line(&stack, &display, &translate).is_some(),
+        ]
+    };
+    let (horn, hive) = ("minecraft:goat_horn", "minecraft:beehive");
+    assert_eq!(lines(horn, None), [true, false, false]);
+    assert_eq!(lines(horn, Some("!minecraft:instrument")), [false; 3]);
+    assert_eq!(lines(hive, None), [false, true, true]);
+    assert_eq!(lines(hive, Some("!minecraft:bees")), [false, false, true]);
+    assert_eq!(
+        lines(hive, Some("!minecraft:block_state")),
+        [false, true, false]
+    );
+}
+
 #[test]
 fn styled_name_keeps_gradient_spans_and_explicit_italic() {
     let component = Tag::compound([

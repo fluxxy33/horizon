@@ -35,8 +35,16 @@ pub fn bundle_tooltip(
         .flatten()
 }
 
-fn is_beehive(path: &str) -> bool {
-    matches!(path, "beehive" | "bee_nest")
+/// Whether `stack` is a hive item whose own data leaves it the default of component `id`.
+fn is_beehive_with_default(stack: &ItemStack, id: &str) -> bool {
+    matches!(&*stack.item, "minecraft:beehive" | "minecraft:bee_nest") && !removes(stack, id)
+}
+
+/// Whether `stack` removes its item's component `id` (a `!id` entry).
+fn removes(stack: &ItemStack, id: &str) -> bool {
+    stack
+        .data()
+        .is_some_and(|d| d.other(&format!("!{id}")).is_some())
 }
 
 /// `InstrumentComponent.addToTooltip`: the instrument's description. A goat
@@ -57,7 +65,11 @@ pub fn instrument_line(
                 .get("description")
                 .map(|d| crate::entity_nbt::name_text(d).plain());
         }
-        None if &*stack.item == "minecraft:goat_horn" => "minecraft:ponder_goat_horn".to_owned(),
+        None if &*stack.item == "minecraft:goat_horn"
+            && !removes(stack, "minecraft:instrument") =>
+        {
+            "minecraft:ponder_goat_horn".to_owned()
+        }
         None => return None,
     };
     let key = format!("instrument.{}", id.replacen(':', ".", 1));
@@ -201,7 +213,7 @@ pub fn bees_line(
     let bees = match stack.data().and_then(|d| d.other("minecraft:bees")) {
         Some(Tag::List(bees)) => bees.len(),
         Some(_) => return None,
-        None if is_beehive(stack.item.trim_start_matches("minecraft:")) => 0,
+        None if is_beehive_with_default(stack, "minecraft:bees") => 0,
         None => return None,
     };
     let text =
@@ -272,7 +284,7 @@ pub fn honey_line(
             }
         }
         Some(_) => return None,
-        None if is_beehive(stack.item.trim_start_matches("minecraft:")) => 0,
+        None if is_beehive_with_default(stack, "minecraft:block_state") => 0,
         None => return None,
     };
     let text =
