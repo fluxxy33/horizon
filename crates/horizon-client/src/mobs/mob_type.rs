@@ -73,19 +73,12 @@ pub struct MobType {
 }
 impl MobType {
     pub fn inventory_stack_limit(&self, stack: &crate::items::ItemStack) -> u32 {
-        stack
-            .data()
-            .and_then(|d| d.other("minecraft:max_stack_size"))
-            .and_then(|t| match t {
-                horizon_core::nbt::Tag::Int(n) => u32::try_from(*n).ok(),
-                _ => None,
-            })
-            .unwrap_or_else(|| {
-                self.item_stack_limits
-                    .get(stack.item.as_ref())
-                    .copied()
-                    .unwrap_or(64)
-            })
+        stack.own_max_stack_size().unwrap_or_else(|| {
+            self.item_stack_limits
+                .get(stack.item.as_ref())
+                .copied()
+                .unwrap_or(64)
+        })
     }
 
     pub fn layer(&self, key: &str) -> Option<&Arc<Part>> {

@@ -111,6 +111,16 @@ fn a_display_click_copies_the_stacks_own_max_stack_size() {
     let mut carried = None;
     click_display(&mut carried, Some(&shown), limit, 0, Input::Clone);
     assert_eq!(carried.unwrap().count, 16);
+
+    // Without the component at all: `getOrDefault`'s 1, not the item's 64.
+    let mut removed = stack("stone", 1);
+    removed.data_mut().set_other(
+        "!minecraft:max_stack_size",
+        Some(Tag::compound(Vec::<(&str, Tag)>::new())),
+    );
+    let mut carried = None;
+    click_display(&mut carried, Some(&removed), limit, 0, Input::Clone);
+    assert_eq!(carried.unwrap().count, 1);
 }
 
 /// One click on a display slot showing one stone (max 64; pearls 16).

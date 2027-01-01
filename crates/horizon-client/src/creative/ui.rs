@@ -289,16 +289,9 @@ pub fn slot_locked(stack: &ItemStack) -> bool {
 }
 
 /// `ItemStack.getMaxStackSize` for a copy taken from the creative screen: the
-/// stack's `minecraft:max_stack_size` component, clamped to the codec's
-/// 1..=99, otherwise the item's own size.
+/// stack's own (1 when it removes the component), otherwise the item's size.
 pub fn creative_stack_limit(stack: &ItemStack, item_max: u32) -> u32 {
-    match stack
-        .data()
-        .and_then(|data| data.other("minecraft:max_stack_size"))
-    {
-        Some(horizon_core::nbt::Tag::Int(n)) => (*n).clamp(1, 99) as u32,
-        _ => item_max,
-    }
+    stack.own_max_stack_size().unwrap_or(item_max)
 }
 
 /// `CreativeModeInventoryScreen.slotClicked` on a display slot

@@ -9,7 +9,6 @@
 //! item keeps them. They hold no world state, so they work on any side.
 use super::Game;
 use horizon_client::items::ItemStack;
-use horizon_core::nbt::Tag;
 
 /// `ItemContainerContents`' limit on slots.
 const MAX_SLOTS: u32 = 256;
@@ -221,18 +220,7 @@ impl Game<'_> {
     /// `Container.getMaxStackSize(stack)`: the container's 99, or the stack's
     /// own limit (its `max_stack_size` component, else the item's) when less.
     fn item_container_limit(&self, stack: &ItemStack) -> u32 {
-        let own = match stack
-            .data()
-            .and_then(|d| d.other("minecraft:max_stack_size"))
-        {
-            Some(Tag::Int(n)) => (*n).clamp(1, 99) as u32,
-            _ => self
-                .res
-                .items()
-                .get(&stack.item)
-                .map_or(64, |i| i.max_stack),
-        };
-        own.min(CONTAINER_MAX)
+        stack.max_stack_size(self.res.items()).min(CONTAINER_MAX)
     }
     /// `Capabilities.Item.ITEM`, read: the slots of one item of `stack`,
     /// empty ones included, kept in its `minecraft:container`. None for an
@@ -322,7 +310,7 @@ impl Game<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use horizon_core::nbt::JavaString;
+    use horizon_core::nbt::{JavaString, Tag};
     use std::sync::Arc;
 
     fn bag(count: u32) -> ItemStack {
