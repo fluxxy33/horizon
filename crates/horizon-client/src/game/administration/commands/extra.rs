@@ -1174,6 +1174,8 @@ impl Game<'_> {
             silent: true,
             ..self.player_source()
         };
+        // `CallFunction` gives it a frame of its own: a `return` ends it, not its caller.
+        let outer = self.exec.returned.take();
         for line in lines {
             out.push_str(&format!("{}[C] {line}", indent(depth + 1)));
             match self.execute_line(line, source) {
@@ -1183,7 +1185,11 @@ impl Game<'_> {
                     out.push_str(&format!("{}[E] {}", indent(depth + 2), e.message.plain()));
                 }
             }
+            if self.exec.returned.is_some() {
+                break;
+            }
         }
+        self.exec.returned = outer;
     }
 
     /// `/jfr start|stop` (JfrCommand). Horizon has no JVM flight recorder:
