@@ -62,11 +62,11 @@ fn slot_title(contents: &str, name: &str, place: Option<&str>, tr: Tr<'_>) -> St
     }
 }
 
-/// The open menu's last answer (`Slot.mayPickup`, `Slot.mayPlace`) for a slot,
-/// with what the slot and the cursor held: asking builds the menu, so it is
+/// The open menu's last answer (`Slot.mayPickup`, `Slot.mayPlace`) for the
+/// focused slot and for the one under the mouse, with what the slot and the cursor held: asking builds the menu, so it is
 /// asked again only when one of them changes.
 #[derive(Default)]
-pub(super) struct SlotRules(Option<(SlotQuestion, (bool, bool))>);
+pub(super) struct SlotRules([Option<(SlotQuestion, (bool, bool))>; 2]);
 type SlotQuestion = (usize, Option<ItemStack>, Option<ItemStack>);
 
 impl Game<'_> {
@@ -118,12 +118,12 @@ impl Game<'_> {
 
     /// Whether the open menu gives up what `slot` holds, and whether `slot`
     /// takes the carried stack.
-    fn slot_gives_and_takes(&mut self, slot: usize) -> (bool, bool) {
+    fn slot_gives_and_takes(&mut self, slot: usize, hovered: bool) -> (bool, bool) {
         let question = (slot, self.slot_view(slot), self.carried.clone());
         // An anvil's answer also depends on the player's levels.
         let anvil = stations::Kind::Anvil;
         if self.station.as_ref().is_none_or(|s| s.kind != anvil)
-            && let SlotRules(Some((asked, answer))) = &self.slot_rules
+            && let Some((asked, answer)) = &self.slot_rules.0[usize::from(hovered)]
             && *asked == question
         {
             return *answer;
@@ -138,12 +138,12 @@ impl Game<'_> {
             }
             Some(false)
         });
-        self.slot_rules = SlotRules(Some((question, answer)));
+        self.slot_rules.0[usize::from(hovered)] = Some((question, answer));
         answer
     }
 
     /// `SlotWidget.createNarrationUsage` (and `CrafterSlotWidget`'s).
-    fn slot_usage(&mut self, slot: usize) -> Option<[String; 2]> {
+    fn slot_usage(&mut self, slot: usize, hovered: bool) -> Option<[String; 2]> {
         if self.spectator() {
             return None;
         }
@@ -162,7 +162,7 @@ impl Game<'_> {
                 return Some(usage("disable"));
             }
         }
-        let (gives, takes) = self.slot_gives_and_takes(slot);
+        let (gives, takes) = self.slot_gives_and_takes(slot, hovered);
         let item = |stack: &ItemStack| slot_item(stack.count, &self.stack_hover_name(stack), &tr);
         let bundle = |stack: &ItemStack| Contents::of(self.items(), stack).is_some();
         let store = |stack: &ItemStack, bundle: &ItemStack| {
@@ -239,6 +239,8 @@ impl Game<'_> {
         hovered: bool,
     ) -> SpokenSlot {
         let stack = self.slot_view(slot);
+        // The usage asks the menu and the hint the mods: not for a silent narrator.
+        let speaking = horizon_narrator::status().should_narrate_system();
         let disabled = matches!(self.container_kind(), Some(BlockEntity::Crafter(crafter))
             if (300..309).contains(&slot) && crafter.disabled[slot - 300]);
         let contents = match &stack {
@@ -259,9 +261,9 @@ impl Game<'_> {
         SpokenSlot {
             rect: [0.0; 4],
             title: slot_title(&contents, &name, place.as_deref(), &tr),
-            usage: self.slot_usage(slot),
+            usage: speaking.then(|| self.slot_usage(slot, hovered)).flatten(),
             hint: stack
-                .filter(|_| !hovered)
+                .filter(|_| !hovered && speaking)
                 .map(|stack| self.tooltip_from_item(&stack).join(" ")),
         }
     }
