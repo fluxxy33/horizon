@@ -398,12 +398,32 @@ impl Rocket {
     }
 }
 pub fn fireworks_of(stack: &ItemStack) -> (u8, Vec<FireworkExplosion>) {
+    let data = stack.data();
+    // FireworkRocketEntity: no component adds no flight.
+    if data.is_some_and(|d| d.other("!minecraft:fireworks").is_some()) {
+        return (0, Vec::new());
+    }
     // The item's default component: flight 1, no explosions.
-    stack
-        .data()
-        .and_then(|d| d.fireworks.clone())
+    data.and_then(|d| d.fireworks.clone())
         .unwrap_or((1, Vec::new()))
 }
 horizon_client::impl_joined!(Rocket);
 horizon_mod_runtime::impl_attachment_lifetime!(Rocket);
 impl horizon_client::entity_rules::EntityRules for Rocket {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use horizon_core::nbt::Tag;
+
+    #[test]
+    fn a_rocket_without_its_component_adds_no_flight() {
+        let mut stack = ItemStack::new("minecraft:firework_rocket", 1);
+        assert_eq!(fireworks_of(&stack).0, 1);
+        stack.data_mut().set_other(
+            "!minecraft:fireworks",
+            Some(Tag::compound(Vec::<(&str, Tag)>::new())),
+        );
+        assert_eq!(fireworks_of(&stack).0, 0);
+    }
+}
