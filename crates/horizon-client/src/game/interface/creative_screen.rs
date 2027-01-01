@@ -589,6 +589,7 @@ impl Game<'_> {
                 let tab = self.creative_tab_title(tab);
                 let spoken = |slot: usize, place: (f32, f32), hovered: bool| {
                     let stack = window.stack(slot);
+                    let speaking = horizon_narrator::status().should_narrate_system();
                     let contents = stack.map_or_else(
                         || tr("narration.slot.empty", &[]),
                         |stack| slot_item(stack.count, &self.stack_hover_name(stack), &tr),
@@ -598,7 +599,7 @@ impl Game<'_> {
                         title: creative_cell_title(&contents, &tab, window.place(slot), &tr),
                         usage: self.creative_slot_usage(stack),
                         hint: stack
-                            .filter(|_| !hovered)
+                            .filter(|_| !hovered && speaking)
                             .map(|stack| self.tooltip_from_item(stack).join(" ")),
                     }
                 };
