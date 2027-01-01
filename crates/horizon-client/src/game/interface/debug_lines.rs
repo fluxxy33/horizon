@@ -313,7 +313,12 @@ impl Game<'_> {
     fn debug_camera_entity(&self) -> Option<([f64; 3], f32, f32)> {
         let p = self.player.as_ref()?;
         Some(match self.spectated_camera_snapshot() {
-            Some(e) => (e.position, e.y_rot, e.x_rot),
+            // A mob's view turns with its head; `getYRot` is the way it faces.
+            Some(e) => (
+                e.position,
+                self.camera_mob().map_or(e.y_rot, |m| m.yaw),
+                e.x_rot,
+            ),
             None => {
                 let at = [p.position.x, p.position.y, p.position.z];
                 (at, self.yaw, self.pitch)
