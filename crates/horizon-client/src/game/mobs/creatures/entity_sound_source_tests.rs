@@ -138,6 +138,56 @@ fn wolf_armor_put_on_and_repaired_is_heard_on_the_wolfs_source() {
     });
 }
 
+/// `Wolf.mobInteract` asks the stack's `equippable` and the worn piece's `repairable`, not the
+/// item ids.
+#[test]
+#[ignore = "daily"]
+fn a_wolf_wears_and_repairs_what_the_components_say() {
+    use horizon_core::nbt::Tag;
+    fixture(|game| {
+        let index = spawn(game, "minecraft:wolf", 7);
+        let owner = game.acting_player_uuid();
+        game.mobs[index].extra.tame = true;
+        game.mobs[index].extra.owner = Some(owner);
+        let mut stick = ItemStack::new("minecraft:stick", 1);
+        let data = stick.data_mut();
+        data.set_other(
+            "minecraft:equippable",
+            Some(Tag::compound([
+                ("slot", Tag::String("body".into())),
+                (
+                    "equip_sound",
+                    Tag::String("minecraft:block.bell.use".into()),
+                ),
+            ])),
+        );
+        data.set_other("minecraft:max_damage", Some(Tag::Int(80)));
+        data.set_other(
+            "minecraft:repairable",
+            Some(Tag::compound([(
+                "items",
+                Tag::String("minecraft:emerald".into()),
+            )])),
+        );
+        game.inventory[0] = Some(stick);
+        game.audio.capture = Some(Vec::new());
+        assert!(game.interact_mob(target(7)).unwrap());
+        assert_eq!(game.mobs[index].extra.body_id(), Some("minecraft:stick"));
+        assert_eq!(heard(game, "minecraft:block.bell.use").len(), 1);
+
+        game.mobs[index].extra.sitting = true;
+        game.mobs[index].extra.set_body_damage(20);
+        game.inventory[0] = Some(ItemStack::new("minecraft:armadillo_scute", 1));
+        assert!(game.interact_mob(target(7)).unwrap());
+        assert_eq!(game.mobs[index].extra.body_damage(), 20);
+        game.mobs[index].extra.sitting = true;
+        game.inventory[0] = Some(ItemStack::new("minecraft:emerald", 1));
+        assert!(game.interact_mob(target(7)).unwrap());
+        // An eighth of the piece's own 80.
+        assert_eq!(game.mobs[index].extra.body_damage(), 10);
+    });
+}
+
 /// `Mob.attemptToShearEquipment`: `this.playSound(equippable.shearingSound())`
 /// on the mob's own source.
 #[test]

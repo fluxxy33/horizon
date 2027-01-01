@@ -270,6 +270,33 @@ impl Game<'_> {
         let acting = self.acting_player_uuid();
         let sneaking =
             self.keys.held(Action::Sneak) || self.keys.raw(&winit::keyboard::KeyCode::ShiftRight);
+        // `Wolf.isEquippableInSlot(held, BODY)`, and `isValidRepairItem` of the armor it wears.
+        let (wolf_armor, repairs_wolf_armor) = match &held {
+            Some(held) if self.mobs[index].species() == Species::Wolf => {
+                let enchantments = &world_stations!(self).enchantments;
+                let items = self.items();
+                let worn = self.mobs[index].extra.body_stack();
+                (
+                    horizon_client::mobs::equip::equippable_in_slot(
+                        items,
+                        &enchantments.entity_tags,
+                        held,
+                        "body",
+                        "minecraft:wolf",
+                    ),
+                    worn.filter(|worn| {
+                        horizon_client::stations::is_valid_repair_item(
+                            enchantments,
+                            items,
+                            worn,
+                            held,
+                        )
+                    })
+                    .map(|worn| worn.max_damage(items.get(&worn.item))),
+                )
+            }
+            _ => (false, None),
+        };
         let held_damage = held.as_ref().map_or(0, |h| h.damage as i32);
         let held_extra = held.as_ref().and_then(|h| h.extra.clone());
         let shear_place = (shears && self.mobs[index].species() == Species::Sheep).then(|| {
@@ -282,7 +309,8 @@ impl Game<'_> {
         }
         let species = m.species();
         let center = m.center();
-        let mut equipped = false;
+        // The sound of what the mob was made to wear (`LivingEntity.onEquipItem`).
+        let mut equipped: Option<Option<String>> = None;
         let mut consume = false;
         // `Mob.usePlayerItem`, which gives the item's container back, not `ItemStack.consume`.
         let mut fed = false;
@@ -435,7 +463,7 @@ impl Game<'_> {
             }
             // Wolf.mobInteract: the owner puts wolf armor on a tamed adult.
             Species::Wolf
-                if item == "minecraft:wolf_armor"
+                if wolf_armor
                     && m.extra.tame
                     && m.extra.owner == Some(acting)
                     && m.extra.body_id().is_none()
@@ -451,13 +479,15 @@ impl Game<'_> {
                     horizon_items::equipment::BODY,
                 );
                 consume = true;
-                eat = Some(("item.armor.equip_wolf", 1.0, 1.0));
-                equipped = true;
+                equipped = Some(
+                    held.as_ref()
+                        .and_then(|h| horizon_client::item_sync::equip_sound(h, self.res.items())),
+                );
             }
-            // Wolf.mobInteract: an armadillo scute repairs a sitting wolf's
-            // armor by an eighth of its durability.
+            // Wolf.mobInteract: what repairs its armor (an armadillo scute) repairs
+            // a sitting wolf's by an eighth of its durability.
             Species::Wolf
-                if item == "minecraft:armadillo_scute"
+                if repairs_wolf_armor.is_some()
                     && m.extra.tame
                     && m.extra.owner == Some(acting)
                     && m.extra.sitting
@@ -466,8 +496,7 @@ impl Game<'_> {
                     && !wolf_collar_dye =>
             {
                 m.extra.set_body_damage(
-                    m.extra.body_damage()
-                        - (horizon_client::mobs::WOLF_ARMOR_DURABILITY as f32 * 0.125) as i32,
+                    m.extra.body_damage() - (repairs_wolf_armor.unwrap_or(0) as f32 * 0.125) as i32,
                 );
                 consume = true;
                 eat = Some(("item.wolf_armor.repair", 1.0, 1.0));
@@ -871,12 +900,16 @@ impl Game<'_> {
                     LevelSound::new(&name, feet, volume, pitch).in_source(SoundSource::Neutral);
                 self.play_bound_sound(sound, mob.0, None);
             } else {
-                // The mob's own `playSound` or `onEquipItem` (wolf armor put on,
-                // sheared off or repaired, a creeper lit): its `getSoundSource()`,
+                // The mob's own `playSound` (wolf armor repaired, a creeper lit):
+                // its `getSoundSource()`,
                 // which an `item.*` name alone would put on PLAYERS.
                 self.audio
                     .play_on(mob_source.index(), &name, Some(feet), volume, pitch);
             }
+        }
+        if let Some(Some(sound)) = &equipped {
+            self.audio
+                .play_on(mob_source.index(), sound, Some(feet), 1.0, 1.0);
         }
         // `give` uses the item up itself.
         if (consume || fed)
@@ -914,7 +947,7 @@ impl Game<'_> {
         }
         // After the drops above, whose own swing it replaces (`SwingState.startIfAble`).
         self.swing_arm();
-        if equipped {
+        if equipped.is_some() {
             self.mob_equip_event(mob.0, feet, true);
         }
         let mut drops: Vec<ItemStack> = drops
