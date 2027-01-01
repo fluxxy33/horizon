@@ -158,15 +158,8 @@ impl Ctx<'_> {
                 _ => n.hovered.unwrap_or_else(|| contains(n.rect, self.cursor)),
             }
     }
-    /// `narrationPriority`. A group's is HOVERED while it is visible.
+    /// `narrationPriority`.
     fn priority(&self, n: &Narratable) -> Priority {
-        if let What::Group { visible } = n.what {
-            return if visible {
-                Priority::Hovered
-            } else {
-                Priority::None
-            };
-        }
         if self.focused(n) {
             Priority::Focused
         } else if self.hovered(n) {
@@ -222,12 +215,16 @@ fn update_narrated_widget(
     last: &mut Option<u64>,
     row_last: &mut HashMap<(u64, usize), u64>,
 ) {
-    let mut active: Vec<&Narratable> = ctx
-        .frame
-        .items
-        .iter()
-        .filter(|n| n.parent.is_none() && n.is_active())
-        .collect();
+    // `getNarratables`: a visible group stands for its widgets.
+    let mut active: Vec<&Narratable> = Vec::new();
+    for n in ctx.frame.items.iter().filter(|n| n.parent.is_none()) {
+        match n.what {
+            What::Group { visible: true } => active.extend(ctx.children(n.identity())),
+            What::Group { visible: false } => {}
+            _ => active.push(n),
+        }
+    }
+    active.retain(|n| n.is_active());
     active.sort_by_key(|n| n.order);
     let entries = ctx.priorities(&active);
     match find_narratable(&entries, *last) {
@@ -251,7 +248,11 @@ fn update_narrated_widget(
                     );
                 }
             }
-            narrate(&mut out.nest(), active[i], ctx, row_last);
+            let ctx = Ctx {
+                tooltips: ctx.tooltips && active[i].parent.is_none(),
+                ..*ctx
+            };
+            narrate(&mut out.nest(), active[i], &ctx, row_last);
         }
         None if ctx.info.navigation => {
             out.add(ElementType::Usage, ctx.tr("narrator.screen.usage", &[]));
@@ -371,6 +372,13 @@ fn narrate(
             }
             out.add_lines(ElementType::Usage, lines);
         }
+        What::Slot { title, usage } => {
+            out.add(ElementType::Title, title.clone());
+            if let Some([when_focused, when_hovered]) = usage {
+                let usage = if focused { when_focused } else { when_hovered };
+                out.add(ElementType::Usage, usage.clone());
+            }
+        }
         What::List {
             kind,
             total,
@@ -414,19 +422,7 @@ fn narrate(
             return;
         }
         What::Group { .. } => {
-            // RecipeBookComponent.updateNarration: its active widgets'
-            // pick (no last one: a focused widget is always it), one in.
-            let group = n.identity();
-            let children: Vec<&Narratable> =
-                ctx.children(group).filter(|c| c.is_active()).collect();
-            let entries = ctx.priorities(&children);
-            if let Some((i, _)) = find_narratable(&entries, None) {
-                let ctx = Ctx {
-                    tooltips: false,
-                    ..*ctx
-                };
-                narrate(&mut out.nest(), children[i], &ctx, row_last);
-            }
+            // `update_narrated_widget` takes its widgets in its place.
             return;
         }
         What::ContainerList { rows, hovered_row } => {
