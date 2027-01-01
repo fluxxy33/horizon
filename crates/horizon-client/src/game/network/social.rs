@@ -214,9 +214,7 @@ impl Game<'_> {
         let online = |id: u128| players.iter().find(|p| p.uuid == id);
         let page = self.social.page;
         let ids: Vec<u128> = match page {
-            Page::All => {
-                players.iter().chain(&left).map(|p| p.uuid).collect()
-            }
+            Page::All => players.iter().chain(&left).map(|p| p.uuid).collect(),
             Page::Hidden => hidden.iter().copied().collect(),
             // `SocialInteractionsScreen.showPage`'s BLOCKED tab: the online
             // players the account has blocked outside the game
