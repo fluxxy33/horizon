@@ -201,11 +201,20 @@ impl Game<'_> {
         for (section, slots) in groups {
             let places: Vec<(f32, f32)> = slots.iter().map(|(_, at)| *at).collect();
             let rect = |(x, y): (f32, f32)| [origin.0 + x, origin.1 + y, 16.0, 16.0];
-            let hovered = slots.iter().position(|(slot, _)| under_mouse == Some(*slot));
-            let focused = places.iter().position(|at| widgets::narration_focused(rect(*at)));
+            let hovered = slots
+                .iter()
+                .position(|(slot, _)| under_mouse == Some(*slot));
+            let focused = places
+                .iter()
+                .position(|at| widgets::narration_focused(rect(*at)));
             let mut speak = |index: usize, hovered: bool| SpokenSlot {
                 rect: rect(places[index]),
-                ..self.spoken_slot(slots[index].0, section, slot_place(index, &places, &tr), hovered)
+                ..self.spoken_slot(
+                    slots[index].0,
+                    section,
+                    slot_place(index, &places, &tr),
+                    hovered,
+                )
             };
             let hovered = hovered.map(|index| speak(index, true));
             let focused = focused.map(|index| speak(index, false));
@@ -293,7 +302,13 @@ mod tests {
             place(4, &grid[..9]).as_deref(),
             Some("narrator.position.slot(5, 9)")
         );
-        let equipment = [(8.0, 8.0), (8.0, 26.0), (8.0, 44.0), (8.0, 62.0), (77.0, 62.0)];
+        let equipment = [
+            (8.0, 8.0),
+            (8.0, 26.0),
+            (8.0, 44.0),
+            (8.0, 62.0),
+            (77.0, 62.0),
+        ];
         assert_eq!(
             place(4, &equipment).as_deref(),
             Some("narrator.position.slot(5, 5)")
