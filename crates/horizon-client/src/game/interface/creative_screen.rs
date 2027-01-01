@@ -29,8 +29,14 @@ fn creative_cell_title(
     tr: screen_info::Tr<'_>,
 ) -> String {
     let place = [index % 9 + 1, 9, index / 9 + 1, count.div_ceil(9)].map(|n| n.to_string());
-    let position = tr("narrator.position.grid", &place.each_ref().map(String::as_str));
-    tr("narration.creative_item.located", &[contents, tab, &position])
+    let position = tr(
+        "narrator.position.grid",
+        &place.each_ref().map(String::as_str),
+    );
+    tr(
+        "narration.creative_item.located",
+        &[contents, tab, &position],
+    )
 }
 
 impl CreativeNarration {
@@ -968,9 +974,18 @@ fn creative_narration_follows_the_displayed_stack_and_language() {
             },
         );
         scoped(
-            language("Pierre", "Colonne %s sur %s, rang %s sur %s", "Onglet %s sur %s"),
+            language(
+                "Pierre",
+                "Colonne %s sur %s, rang %s sur %s",
+                "Onglet %s sur %s",
+            ),
             || {
-                check(game, "Pierre", "Colonne 1 sur 9, rang 1 sur 5", "Onglet 1 sur 1");
+                check(
+                    game,
+                    "Pierre",
+                    "Colonne 1 sur 9, rang 1 sur 5",
+                    "Onglet 1 sur 1",
+                );
             },
         );
         widgets::set_narrating(false);
