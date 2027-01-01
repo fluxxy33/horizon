@@ -88,6 +88,11 @@ impl Game<'_> {
             self.audio
                 .play("minecraft:entity.player.burp", self.feet(), 0.5, pitch);
         }
+        // The other ConsumableListeners, on any item.
+        self.apply_potion_contents(stack);
+        if let Some(amplifier) = stack.data().and_then(|d| d.ominous_amplifier) {
+            self.add_bad_omen(amplifier);
+        }
         // SuspiciousStewEffects.onConsume, a ConsumableListener: each entry is
         // added as a `MobEffectInstance(effect, duration)` (amplifier 0).
         if let Some(data) = stack.extra.as_deref() {
