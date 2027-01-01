@@ -1035,15 +1035,21 @@ impl Game<'_> {
                 && local.1 >= 18.0 + 20.0 * row as f32
                 && local.1 < 38.0 + 20.0 * row as f32;
             horizon_client::widgets::narratable(|| {
-                let lines = |stack: &ItemStack| self.tooltip_from_item(stack);
-                let title = trade_offer_narration(
-                    (costs[index].count, lines(&costs[index])),
-                    offer.cost_b().map(|b| (b.count, lines(&b))),
-                    (offer.result.count, lines(&offer.result)),
-                    offer.out_of_stock(),
-                    &super::screen_info::tr,
-                );
-                Narratable::named(title, [bx, by, 88.0, 20.0], true)
+                let rect = [bx, by, 88.0, 20.0];
+                // The tooltips, and the mods' part in them, are for the offer it can speak of.
+                let title = if hover || horizon_client::widgets::narration_focused(rect) {
+                    let lines = |stack: &ItemStack| self.tooltip_from_item(stack);
+                    trade_offer_narration(
+                        (costs[index].count, lines(&costs[index])),
+                        offer.cost_b().map(|b| (b.count, lines(&b))),
+                        (offer.result.count, lines(&offer.result)),
+                        offer.out_of_stock(),
+                        &super::screen_info::tr,
+                    )
+                } else {
+                    String::new()
+                };
+                Narratable::named(title, rect, true)
                     .without_tooltip()
                     .child_of(list, index)
             });
