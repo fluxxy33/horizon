@@ -689,12 +689,7 @@ impl Game<'_> {
         let full = all
             .iter()
             .filter_map(|s| s.as_ref())
-            .filter(|s| {
-                self.res
-                    .items()
-                    .get(&s.item)
-                    .is_some_and(|i| s.count >= i.max_stack)
-            })
+            .filter(|s| s.count >= s.max_stack_size(self.res.items()))
             .count() as f64;
         // Only the criteria the items held could pass (`InventoryIndex`).
         if self.remote.is_some() || self.no_player_here() {

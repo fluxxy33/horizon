@@ -294,3 +294,46 @@ fn a_single_item_criterion_looks_at_the_changed_slot_only() {
         assert!(!game.adv.progress.has(ONE, "c"));
     });
 }
+
+/// `InventoryChangeTrigger.trigger` counts a slot as full at `ItemStack.getMaxStackSize`, the
+/// stack's own.
+#[test]
+#[ignore = "daily"]
+fn a_slot_is_full_at_its_stacks_own_limit() {
+    use horizon_client::advancements::{Advancement, Criterion, Rewards, Tree};
+    use horizon_world::lazy_json::LazyJson;
+    const FULL: &str = "horizon:test/full";
+    crate::game::native_entity_refs::tests::with_game(|game| {
+        let mut tree = Tree::default();
+        tree.list.push(Advancement {
+            id: FULL.into(),
+            parent: None,
+            display: None,
+            criteria: vec![Criterion {
+                name: "c".into(),
+                trigger: "minecraft:inventory_changed".into(),
+                conditions: LazyJson::from(serde_json::json!({
+                    "slots": {"full": 1}, "items": [{"items": "minecraft:stone"}]
+                })),
+            }],
+            requirements: vec![vec!["c".into()]],
+            rewards: Rewards::default(),
+        });
+        tree.by_id.insert(FULL.into(), 0);
+        tree.by_trigger
+            .insert("minecraft:inventory_changed".into(), vec![(0, 0)]);
+        game.adv.tree = Arc::new(tree);
+        game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)).unwrap());
+        let mut stone = ItemStack::new("minecraft:stone", 15);
+        stone.data_mut().set_other(
+            "minecraft:max_stack_size",
+            Some(horizon_core::nbt::Tag::Int(16)),
+        );
+        game.inventory[0] = Some(stone);
+        game.check_inventory_trigger();
+        assert!(!game.adv.progress.has(FULL, "c"), "15 of 16");
+        game.inventory[0].as_mut().unwrap().count = 16;
+        game.check_inventory_trigger();
+        assert!(game.adv.progress.has(FULL, "c"), "16 of 16");
+    });
+}
