@@ -8256,6 +8256,9 @@ fn client_five_reads_window_tick_count_bar_facts_and_channel() {
     });
 }
 
+#[path = "replay_attribute_tests.rs"]
+mod replay_attribute_tests;
+
 /// A listener keeps the chat when the game would clear it; a mod's own
 /// `clear_chat` does not ask it.
 #[test]

@@ -1349,6 +1349,21 @@ impl Game<'_> {
         );
         record_cb(center_chunk);
 
+        // The player's own attributes, before the health they cap: a server sends one only when it
+        // changes.
+        if let Some(player) = &self.player {
+            let mut values = Vec::new();
+            crate::game::lan_attributes::fill_syncable(&player.attributes, &mut values);
+            record_cb(
+                horizon_protocol::packets::play::Clientbound::UpdateAttributes(
+                    horizon_protocol::packets::play::UpdateAttributes {
+                        id: r.entity_id,
+                        values,
+                    },
+                ),
+            );
+        }
+
         let player_pos = horizon_protocol::packets::play::Clientbound::PlayerPosition(
             horizon_protocol::packets::play::PlayerPosition {
                 teleport: 0,

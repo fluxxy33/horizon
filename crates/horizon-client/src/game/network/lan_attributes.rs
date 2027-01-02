@@ -75,7 +75,7 @@ fn gear_knockback(items: &Items, worn: &[Option<&ItemStack>; 6]) -> Vec<(f64, Op
 /// snapshot of the same attribute already there, exactly as assigning
 /// `syncable`'s snapshots over `instance(..)` did, without the Vec of
 /// snapshots (and the clone of the movement-speed one just built) per call.
-fn fill_syncable<G: FnMut() -> i32>(
+pub(super) fn fill_syncable<G: FnMut() -> i32>(
     live: &horizon_world::attributes::live::LiveAttributes<G>,
     out: &mut Vec<AttributeSnapshot>,
 ) {
