@@ -1,1 +1,1 @@
-parity/wolf-armor-components
+parity/equip-mount-by-click

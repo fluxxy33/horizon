@@ -1,1 +1,1 @@
-parity/shear-by-component
+parity/equip-any-mob-by-click

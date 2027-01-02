@@ -1,1 +1,1 @@
-parity/equip-mount-by-click
+parity/shear-by-component

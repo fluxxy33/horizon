@@ -1,1 +1,1 @@
-parity(mobs): a click puts an equip_on_interact item on any mob
+parity(items): a consumed item follows its own components

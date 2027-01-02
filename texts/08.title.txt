@@ -1,1 +1,1 @@
-parity(mobs): a click saddles and harnesses by the equippable component
+parity(mobs): shears take equipment off by its equippable component

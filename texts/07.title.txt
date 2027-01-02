@@ -1,1 +1,1 @@
-parity(mobs): a wolf wears and repairs armor by the stack's components
+parity(mobs): a click saddles and harnesses by the equippable component
