@@ -109,4 +109,10 @@ fn humanoid_mobs_draw_the_elytra_they_wear() {
         &wearing(&game, "minecraft:skeleton", Some(enchanted)),
     );
     assert!(glinting.iter().any(|v| v.layer == ARMOR_GLINT));
+
+    // So does one whose enchantments a loot table left in the gear store alone.
+    let mut geared = wearing(&game, "minecraft:mannequin", elytra());
+    let levels = vec![("minecraft:unbreaking".into(), 1)];
+    horizon_client::mobs::finalize::set_slot_enchantments(&mut geared, CHEST, levels);
+    assert!(wings(&game, &geared).iter().any(|v| v.layer == ARMOR_GLINT));
 }

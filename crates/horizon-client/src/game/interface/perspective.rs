@@ -1208,10 +1208,9 @@ impl Game<'_> {
         {
             return;
         }
-        let stack = m
-            .extra
-            .slot_stack(horizon_items::equipment::CHEST)
-            .filter(|s| chest == Some(&*s.item));
+        // As below: the enchantments may live only in the gear store.
+        use horizon_client::mobs::finalize;
+        let stack = finalize::item_stack(m, finalize::CHEST).filter(|s| chest == Some(&*s.item));
         let mut base = horizon_client::mobs::render::base_transform(m, partial, camera);
         // The wings hang from the shoulders: a body a mod bent carries them on its chest.
         if let Some(upper) = horizon_client::mobs::render::upper_body(m, self.res.mob_data()) {
@@ -1223,7 +1222,7 @@ impl Game<'_> {
             angles: m.extra.elytra.angles(partial),
             crouching: m.extra.crouching,
         };
-        self.worn_wings_geometry(m, partial, chest, stack, wearer, base, light, out);
+        self.worn_wings_geometry(m, partial, chest, stack.as_ref(), wearer, base, light, out);
     }
     /// `HumanoidMobRenderer` adds a `WingsLayer`: a zombie, husk, drowned, frostbite,
     /// zombie villager, skeleton, stray, wither skeleton, bogged, parched,
