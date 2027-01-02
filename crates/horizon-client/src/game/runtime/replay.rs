@@ -1371,6 +1371,11 @@ impl Game<'_> {
             record_cb(entry);
         }
 
+        // The boss bars on screen: a server adds each one once.
+        for bar in self.boss_overlay.packets() {
+            record_cb(horizon_protocol::packets::play::Clientbound::BossEvent(bar));
+        }
+
         // 3. Encode resident loaded chunks into LevelChunkWithLight packets
         let biome_names: Vec<String> = world_biomes!(self)
             .list

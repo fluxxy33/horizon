@@ -20,6 +20,9 @@ mod predicted_block_notice_tests {
     include!("predicted_block_notice_tests.rs");
 }
 
+#[path = "replay_boss_bar_tests.rs"]
+mod replay_boss_bar_tests;
+
 mod client_living_hurt_tests {
     include!("client_living_hurt_tests.rs");
 }

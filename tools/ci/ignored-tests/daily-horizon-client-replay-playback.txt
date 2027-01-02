@@ -8,6 +8,7 @@ horizon-client game::native_replay_tests::marker_edits_save_a_mods_replay_only_i
 horizon-client game::native_replay_tests::a_control_socket_seek_to_the_end_brings_the_world_there lib daily resources
 horizon-client game::native_replay_tests::a_replay_with_a_late_login_is_set_up_before_it_is_heard_open lib daily resources
 horizon-client game::native_replay_tests::save_and_quit_during_a_read_opens_no_replay lib daily resources
+horizon-client game::remote::tests::replay_boss_bar_tests::a_recording_opens_with_the_boss_bars_on_screen lib daily resources
 horizon-client game::native_replay_tests::a_screen_the_opening_snapshot_opens_stays_open lib daily resources
 horizon-client game::native_replay_tests::a_reopen_of_the_playing_archive_after_a_marker_save_is_refused lib daily resources
 horizon-client game::native_replay_tests::a_backward_seek_drops_what_later_packets_set_outside_the_session lib daily resources

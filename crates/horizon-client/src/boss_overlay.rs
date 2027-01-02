@@ -5,6 +5,7 @@ use crate::{
     scoreboard::{comp_text, tag_to_json},
     text::Text,
 };
+use horizon_core::nbt::Tag;
 use horizon_protocol::packets::play::{BossAction, BossEvent};
 
 /// `LerpingBossEvent.LERP_MILLISECONDS`.
@@ -23,6 +24,8 @@ pub fn now_millis() -> u128 {
 struct Event {
     id: u128,
     name: Text,
+    /// The name as the server sent it, for a recording that starts while the bar shows.
+    sent_name: Tag,
     /// The progress the lerp started from (`progress`).
     progress: f32,
     /// `targetPercent`.
@@ -94,6 +97,7 @@ impl BossOverlay {
             let event = Event {
                 id,
                 name: comp_text(&tag_to_json(name)),
+                sent_name: name.clone(),
                 progress: *progress,
                 target: *progress,
                 set_at: now,
@@ -118,7 +122,10 @@ impl BossOverlay {
         };
         match &packet.action {
             BossAction::UpdateProgress { progress } => e.set_progress(*progress, now),
-            BossAction::UpdateName { name } => e.name = comp_text(&tag_to_json(name)),
+            BossAction::UpdateName { name } => {
+                e.name = comp_text(&tag_to_json(name));
+                e.sent_name.clone_from(name);
+            }
             BossAction::UpdateStyle {
                 color: c,
                 overlay: o,
@@ -157,6 +164,21 @@ impl BossOverlay {
     }
     pub fn should_create_world_fog(&self) -> bool {
         self.events.iter().any(|e| e.fog)
+    }
+    /// The packets that show the bars as they stand, in their order.
+    pub fn packets(&self) -> impl Iterator<Item = BossEvent> + '_ {
+        self.events.iter().map(|e| BossEvent {
+            id: e.id,
+            action: BossAction::Add {
+                name: e.sent_name.clone(),
+                progress: e.target,
+                color: i32::from(e.color),
+                overlay: i32::from(e.overlay),
+                darken: e.darken,
+                music: e.music,
+                fog: e.fog,
+            },
+        })
     }
     /// The bars `extractRenderState` walks, with the lerped progress.
     pub fn bars(&self, now: u128) -> Vec<BossBar> {
@@ -270,7 +292,6 @@ fn battle_kind(e: &Event) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use horizon_core::nbt::Tag;
 
     fn add(id: u128, name: &str, progress: f32, darken: bool, fog: bool) -> BossEvent {
         BossEvent {
