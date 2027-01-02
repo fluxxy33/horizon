@@ -351,6 +351,8 @@ impl Game<'_> {
         let saddle = self
             .held()
             .filter(|s| !m.extra.saddled() && self.equips_on_click(m, s, "saddle"))
+            // Pig.mobInteract: food is eaten first.
+            .filter(|_| !m.kind.food.iter().any(|f| f.as_str() == item))
             .map(|s| {
                 (
                     ItemStack {
