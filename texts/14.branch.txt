@@ -1,0 +1,1 @@
+tooling/french-launcher-strings

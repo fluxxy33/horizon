@@ -1,0 +1,1 @@
+tooling(translations): French for 169 game strings still shown in English

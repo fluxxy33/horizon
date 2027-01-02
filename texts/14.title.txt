@@ -1,0 +1,1 @@
+tooling(translations): French for 204 launcher strings still shown in English
