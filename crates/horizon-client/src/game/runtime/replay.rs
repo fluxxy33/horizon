@@ -1339,6 +1339,14 @@ impl Game<'_> {
         } else {
             (glam::DVec3::ZERO, self.yaw, self.pitch)
         };
+        // The `/posteffect` effects on screen: a server sends the list when it changes.
+        if !self.post_effects.is_empty() {
+            record_cb(horizon_protocol::packets::play::Clientbound::PostEffects(
+                horizon_protocol::packets::play::PostEffects {
+                    effects: self.post_effects.clone(),
+                },
+            ));
+        }
         // The cache's own centre, not the player's chunk: playback must take and keep the same
         // slots, also while a proxy switch holds the two apart.
         let center_chunk = horizon_protocol::packets::play::Clientbound::SetChunkCacheCenter(

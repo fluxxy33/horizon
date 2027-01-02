@@ -8064,6 +8064,9 @@ fn world_snapshot_keeps_retained_columns_and_the_view_radius() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[path = "replay_post_effect_tests.rs"]
+mod replay_post_effect_tests;
+
 #[test]
 #[ignore = "daily"]
 fn client_five_reads_window_tick_count_bar_facts_and_channel() {
