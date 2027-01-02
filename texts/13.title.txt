@@ -1,0 +1,1 @@
+tooling(tests): mark the unthrown potion's hit as a potion's
