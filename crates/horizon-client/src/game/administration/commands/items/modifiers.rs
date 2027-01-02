@@ -341,12 +341,8 @@ impl Game<'_> {
                         } else {
                             0
                         };
-                        let max = self
-                            .res
-                            .items()
-                            .get(&stack.item)
-                            .map_or(64, |i| i.max_stack);
-                        stack.count = (base + n).clamp(0, max as i32) as u32;
+                        // Only the finished stack is limited to its size (`limitSize`).
+                        stack.count = base.saturating_add(n).max(0) as u32;
                     }
                     "minecraft:limit_count" => {
                         let mut known = true;

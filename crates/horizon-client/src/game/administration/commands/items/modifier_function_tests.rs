@@ -43,6 +43,27 @@ fn item_modify_runs_the_functions_of_a_loot_table() {
         let stack = modified(item, function);
         assert_eq!((&*stack.item, stack.count), want, "{function}");
     }
+    // The command limits the finished stack, by its own `max_stack_size`.
+    for (item, function, want) in [
+        (
+            "stone[max_stack_size=99]",
+            "{type:\"set_count\",count:80}",
+            80,
+        ),
+        (
+            "stone[max_stack_size=16]",
+            "{type:\"set_count\",count:80}",
+            16,
+        ),
+        (
+            "stone",
+            "[{type:\"set_count\",count:80},\
+             {type:\"set_components\",components:{max_stack_size:99}}]",
+            80,
+        ),
+    ] {
+        assert_eq!(modified(item, function).count, want, "{item} {function}");
+    }
     let sword = modified(
         "diamond_sword",
         "{type:\"enchant_randomly\",options:\"mending\"}",
