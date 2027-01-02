@@ -111,3 +111,32 @@ fn rewinding_before_the_recorders_swing_clears_it() {
         assert!(game.swing.swinging());
     });
 }
+
+#[test]
+#[ignore = "daily"]
+fn every_recording_of_a_session_has_the_players_pose() {
+    use horizon_core::geometry::Vec3;
+    with_client_game(|game| {
+        game.init_remote_for_replay().unwrap();
+        game.remote.as_mut().unwrap().entity_id = 1;
+        let at = Vec3::new(4.5, 65.0, 4.5);
+        let mut player = horizon_client::motion::PlayerMotion::new(game.motion, at).unwrap();
+        player.local_crouching = true;
+        game.player = Some(player);
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["first.mcpr", "second.mcpr"] {
+            assert!(game.begin_studio_recording(dir.path(), name).is_ok());
+            game.remote_send_state(0);
+            let session = &game.remote.as_ref().unwrap().session;
+            let path = session.stop_recording().unwrap().unwrap();
+            let mut reader = horizon_client::studio::McprReader::open(&path).unwrap();
+            let mut poses = 0;
+            while let Some(packet) = reader.next_packet().unwrap() {
+                if let Ok(C::SetEntityData(p)) = C::decode(packet.id, &packet.payload) {
+                    poses += usize::from(p.id == 1);
+                }
+            }
+            assert_eq!(poses, 1, "{name}");
+        }
+    });
+}

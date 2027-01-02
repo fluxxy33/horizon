@@ -728,7 +728,8 @@ pub(super) struct Remote {
     carried: std::cell::Cell<Option<usize>>,
     was_shared_flags: u8,
     was_living_flags: u8,
-    last_recorded_pose: Option<crate::pose::Pose>,
+    /// What the recording last got of the player's pose, `None` to record it again.
+    pub(in crate::game) last_recorded_pose: Option<crate::pose::Pose>,
     /// The last ClientboundPlayerAbilitiesPacket. Vanilla's LocalPlayer
     /// holds its abilities from the login on; here the player is made at
     /// the first teleport, which takes them then.

@@ -958,6 +958,10 @@ impl Game<'_> {
                     let _ = std::fs::remove_file(&path);
                     return Err(StudioRecordError::Disk(std::io::Error::other(error)));
                 }
+                // The next tick records the pose again, for a recording that has none yet.
+                if let Some(r) = self.remote.as_mut() {
+                    r.last_recorded_pose = None;
+                }
                 Ok(path)
             }
             Err(error) => Err(StudioRecordError::Disk(error)),
