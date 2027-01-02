@@ -730,7 +730,8 @@ impl Minecart {
     pub fn container_signal(slots: &[Option<ItemStack>], items: &Items) -> i32 {
         let mut total = 0.0f32;
         for s in slots.iter().flatten() {
-            let max = items.get(&s.item).map_or(64, |i| i.max_stack).min(64);
+            // Container.getMaxStackSize's own limit is 99.
+            let max = s.max_stack_size(items).min(99);
             total += s.count as f32 / max as f32;
         }
         total /= slots.len().max(1) as f32;
@@ -1079,5 +1080,27 @@ mod horizontal_speed_tests {
             (x * x + z * z).sqrt().to_bits()
         );
         assert_eq!(cart.horizontal(), 1.5538481772378294);
+    }
+}
+
+#[cfg(test)]
+mod container_signal_tests {
+    use super::*;
+
+    /// `getRedstoneSignalFromContainer` divides by `ItemStack.getMaxStackSize`: 16 of a stack
+    /// limited to 16 fill their slot, 64 of one that stacks to 99 do not.
+    #[test]
+    fn a_slot_is_full_at_the_stacks_own_limit() {
+        let signal = |count, max| {
+            let mut stack = ItemStack::new("minecraft:stone", count);
+            stack.data_mut().set_other(
+                "minecraft:max_stack_size",
+                Some(horizon_core::nbt::Tag::Int(max)),
+            );
+            Minecart::container_signal(&[Some(stack)], &Items::empty())
+        };
+        assert_eq!(signal(16, 16), 15);
+        // floor(64 / 99 * 14) + 1.
+        assert_eq!(signal(64, 99), 10);
     }
 }
