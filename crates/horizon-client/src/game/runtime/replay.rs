@@ -1329,6 +1329,15 @@ impl Game<'_> {
         );
         record_cb(login);
 
+        // The maps it holds: a server sends a map's colours once, then only what changes.
+        let kinds = r.builtin.get("minecraft:map_decoration_type");
+        self.maps.data.for_each(|id, map| {
+            let kind = |name: &str| kinds?.id(&horizon_world::datafix::dynamic::namespaced(name));
+            record_cb(horizon_protocol::packets::play::Clientbound::MapItemData(
+                map.whole_packet(id, kind),
+            ));
+        });
+
         // 2. Center chunk and player position
         let (pos, yaw, pitch) = if let Some(p) = &self.player {
             (

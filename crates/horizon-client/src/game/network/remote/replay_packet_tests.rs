@@ -3,7 +3,7 @@ use crate::game::{Game, native_entity_refs::tests::with_client_game};
 use horizon_client::studio::{Metadata, StudioRecorder};
 use horizon_protocol::packets::play::{self, Clientbound as C};
 
-fn record_and_open(game: &mut Game<'_>, later: &[(u32, C)]) {
+pub(super) fn record_and_open(game: &mut Game<'_>, later: &[(u32, C)]) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("session.mcpr");
     let recorder = StudioRecorder::start(path.clone(), Metadata::default())

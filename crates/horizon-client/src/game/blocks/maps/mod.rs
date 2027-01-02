@@ -687,6 +687,36 @@ impl MapData {
             patch,
         })
     }
+    /// The packet that shows the whole map as it stands. `kind` is a decoration type's id.
+    pub(in crate::game) fn whole_packet(
+        &self,
+        id: i32,
+        kind: impl Fn(&str) -> Option<i32>,
+    ) -> horizon_protocol::packets::play::MapItemData {
+        use horizon_protocol::packets::play::{MapDecoration, MapItemData, MapPatch};
+        let decoration = |d: &Decoration| {
+            Some(MapDecoration {
+                kind: kind(decoration_type(d.sprite)?)?,
+                x: d.x,
+                y: d.y,
+                rot: d.rot as i8,
+                name: d.name.clone(),
+            })
+        };
+        MapItemData {
+            map_id: id,
+            scale: self.scale as i8,
+            locked: self.locked,
+            decorations: Some(self.decorations.iter().filter_map(decoration).collect()),
+            patch: Some(MapPatch {
+                start_x: 0,
+                start_y: 0,
+                width: 128,
+                height: 128,
+                colors: self.colors.clone(),
+            }),
+        }
+    }
     /// `MapItemSavedData.<clinit>`: the CODEC save arm omits optional defaults.
     pub(super) fn to_nbt(&self) -> Tag {
         let mut data = vec![

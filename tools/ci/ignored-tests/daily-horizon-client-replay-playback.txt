@@ -6,6 +6,7 @@ horizon-client game::native_replay_tests::a_client_mod_opens_recordings_by_id_at
 horizon-client game::native_replay_tests::a_replay_open_never_displaces_a_joining_or_multiplayer_session lib daily resources
 horizon-client game::native_replay_tests::marker_edits_save_a_mods_replay_only_into_the_archive_it_opened lib daily resources
 horizon-client game::native_replay_tests::a_control_socket_seek_to_the_end_brings_the_world_there lib daily resources
+horizon-client game::remote::tests::replay_map_tests::a_recording_opens_with_the_maps_the_client_holds lib daily resources
 horizon-client game::native_replay_tests::a_replay_with_a_late_login_is_set_up_before_it_is_heard_open lib daily resources
 horizon-client game::native_replay_tests::save_and_quit_during_a_read_opens_no_replay lib daily resources
 horizon-client game::native_replay_tests::a_screen_the_opening_snapshot_opens_stays_open lib daily resources
