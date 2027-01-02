@@ -12,6 +12,7 @@ horizon-client game::native_replay_tests::a_screen_the_opening_snapshot_opens_st
 horizon-client game::native_replay_tests::a_reopen_of_the_playing_archive_after_a_marker_save_is_refused lib daily resources
 horizon-client game::native_replay_tests::a_backward_seek_drops_what_later_packets_set_outside_the_session lib daily resources
 horizon-client game::native_replay_tests::a_replay_ends_with_the_session_it_plays_on lib daily resources
+horizon-client game::remote::tests::replay_cooldown_tests::a_recording_opens_with_the_items_still_cooling_down lib daily resources
 horizon-client game::native_replay_tests::a_recorded_packet_that_leaves_the_session_ends_the_replay_once lib daily resources
 horizon-client game::native_replay_tests::a_replay_sought_forward_in_steps_shows_what_a_rebuild_there_shows lib daily resources
 horizon-client game::native_replay_tests::a_forward_seek_plays_on_and_only_a_backward_one_rebuilds lib daily resources

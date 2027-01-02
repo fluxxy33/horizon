@@ -1421,6 +1421,16 @@ impl Game<'_> {
             count += 1;
         }
 
+        // The items still cooling down: a server says so once, when each starts.
+        for (group, duration) in self.cooldowns.remaining() {
+            record_cb(horizon_protocol::packets::play::Clientbound::Cooldown(
+                horizon_protocol::packets::play::Cooldown {
+                    group: group.to_string(),
+                    duration,
+                },
+            ));
+        }
+
         // 4. The entities already in view: after the chunks they stand in. They go through the
         // privacy filter, as the server's own would (`AddEntity` gets a fresh UUID; a later
         // packet still matches it by entity id).

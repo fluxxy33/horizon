@@ -7931,6 +7931,9 @@ fn a_remote_minecart_wobbles_from_its_synched_hurt_counters() {
         assert_eq!((b.hurt_time, b.damage), (9, 219.0));
     });
 }
+
+#[path = "replay_cooldown_tests.rs"]
+mod replay_cooldown_tests;
 /// The listed players' skins at the Remote level: a resolved skin reads the model
 /// `update_remote_skins` kept (`skin_slim`), the launcher's offline skin included,
 /// a skin still downloading reads the profile's default with the model the
