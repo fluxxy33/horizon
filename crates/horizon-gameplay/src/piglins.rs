@@ -41,14 +41,11 @@ pub fn piglin_wanted<L: PiglinLevel + ?Sized>(l: &L, m: &Mob, item: &str) -> boo
 }
 /// The `SLOT_NAMES` index `getEquipmentSlotForItem` picks: the
 /// `equippable` slot (armour, a shield's off hand), else the main hand.
-pub fn piglin_slot<L: PiglinLevel + ?Sized>(l: &L, item: &str) -> usize {
-    let slot = l
-        .res_items()
-        .get(item)
-        .and_then(|i| i.equip_slot.as_deref())
-        .filter(|s| matches!(*s, "head" | "chest" | "legs" | "feet" | "offhand"))
-        .unwrap_or("mainhand");
-    SLOT_NAMES.iter().position(|n| *n == slot).unwrap_or(0)
+pub fn piglin_slot<L: PiglinLevel + ?Sized>(l: &L, stack: &ItemStack) -> usize {
+    horizon_client::item_sync::equippable_slot(stack, l.res_items())
+        .filter(|s| matches!(&**s, "head" | "chest" | "legs" | "feet" | "offhand"))
+        .and_then(|slot| SLOT_NAMES.iter().position(|n| *n == slot))
+        .unwrap_or(0)
 }
 /// `Piglin.canReplaceCurrentItem`: an empty slot takes anything, a
 /// `PREVENT_ARMOR_CHANGE` piece stays, a wanted item replaces an unwanted
@@ -123,15 +120,14 @@ pub fn piglin_wants<L: PiglinLevel + ?Sized>(l: &L, m: &Mob, stack: &ItemStack) 
     } else if l.piglin_loved(item) {
         !holds_loved && space
     } else {
-        l.piglin_can_replace(m, stack, l.piglin_slot(item))
+        l.piglin_can_replace(m, stack, l.piglin_slot(stack))
     }
 }
 /// `Mob.equipItemIfPossible` for a piglin: put it in its slot when that
 /// slot takes it (an armour piece that cannot replace what is worn goes
 /// to an empty main hand), dropping what it replaces by drop chance.
 pub fn piglin_equip<L: PiglinLevel + ?Sized>(l: &mut L, index: usize, stack: &ItemStack) -> bool {
-    let item = &*stack.item;
-    let mut slot = l.piglin_slot(item);
+    let mut slot = l.piglin_slot(stack);
     let m = &l.mobs()[index];
     let mut replace = l.piglin_can_replace(m, stack, slot);
     if slot > 1 && !replace {

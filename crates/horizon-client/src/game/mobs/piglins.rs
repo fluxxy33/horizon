@@ -246,8 +246,8 @@ impl Game<'_> {
     }
     /// The `SLOT_NAMES` index `getEquipmentSlotForItem` picks: the
     /// `equippable` slot (armour, a shield's off hand), else the main hand.
-    fn piglin_slot(&self, item: &str) -> usize {
-        horizon_gameplay::piglins::piglin_slot(self, item)
+    fn piglin_slot(&self, stack: &ItemStack) -> usize {
+        horizon_gameplay::piglins::piglin_slot(self, stack)
     }
     /// `Piglin.canReplaceCurrentItem`: an empty slot takes anything, a
     /// `PREVENT_ARMOR_CHANGE` piece stays, a wanted item replaces an unwanted
@@ -617,8 +617,8 @@ impl PiglinLevel for Game<'_> {
     fn piglin_wanted(&self, m: &Mob, item: &str) -> bool {
         Game::piglin_wanted(self, m, item)
     }
-    fn piglin_slot(&self, item: &str) -> usize {
-        Game::piglin_slot(self, item)
+    fn piglin_slot(&self, stack: &ItemStack) -> usize {
+        Game::piglin_slot(self, stack)
     }
     fn piglin_can_replace(&self, m: &Mob, stack: &ItemStack, slot: usize) -> bool {
         Game::piglin_can_replace(self, m, stack, slot)
@@ -1336,3 +1336,35 @@ mod tests {
 #[cfg(test)]
 #[path = "tests/zombified_piglin_anger_save_tests.rs"]
 mod zombified_piglin_anger_save_tests;
+#[cfg(test)]
+mod piglin_slot_tests {
+    use crate::game::native_entity_refs::tests::with_game;
+    use horizon_client::items::ItemStack;
+    use horizon_core::nbt::Tag;
+
+    fn patched(item: &str, count: u32, key: &str, value: Tag) -> ItemStack {
+        let mut stack = ItemStack::new(item, count);
+        stack.data_mut().set_other(key, Some(value));
+        stack
+    }
+
+    /// `LivingEntity.getEquipmentSlotForItem` reads the stack's own `equippable`; without one the
+    /// item goes to the main hand.
+    #[test]
+    #[ignore = "daily"]
+    fn a_piglin_equips_by_the_stacks_own_equippable() {
+        with_game(|game| {
+            // SLOT_NAMES: mainhand, offhand, feet, legs, chest, head.
+            assert_eq!(
+                game.piglin_slot(&ItemStack::new("minecraft:golden_helmet", 1)),
+                5
+            );
+            let none = Tag::compound(Vec::<(&str, Tag)>::new());
+            let helmet = patched("minecraft:golden_helmet", 1, "!minecraft:equippable", none);
+            assert_eq!(game.piglin_slot(&helmet), 0);
+            let feet = Tag::compound(vec![("slot", Tag::String("feet".into()))]);
+            let ingot = patched("minecraft:gold_ingot", 1, "minecraft:equippable", feet);
+            assert_eq!(game.piglin_slot(&ingot), 2);
+        });
+    }
+}

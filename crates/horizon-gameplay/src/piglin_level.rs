@@ -23,7 +23,7 @@ pub trait PiglinLevel: MobLevel {
     /// components first, so a `/item`-patched stack counts as patched.
     fn item_blocks_attacks(&self, stack: &ItemStack) -> bool;
     fn piglin_wanted(&self, m: &Mob, item: &str) -> bool;
-    fn piglin_slot(&self, item: &str) -> usize;
+    fn piglin_slot(&self, stack: &ItemStack) -> usize;
     fn piglin_can_replace(&self, m: &Mob, stack: &ItemStack, slot: usize) -> bool;
     fn piglin_can_add(&self, m: &Mob, stack: &ItemStack) -> bool;
     fn piglin_max_stack(&self, item: &str) -> u32;
