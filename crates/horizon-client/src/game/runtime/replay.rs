@@ -1318,10 +1318,11 @@ impl Game<'_> {
                     dimension: r.level.clone(),
                     game_type: 0,
                     previous_game_type: None,
-                    flat: false,
+                    flat: r.flat,
                     last_death: None,
                     portal_cooldown: 0,
-                    sea_level: 63,
+                    sea_level: horizon_core::LevelKey::parse(&r.level)
+                        .map_or(63, horizon_world::level::sea_level_of),
                 },
                 online_mode: false,
                 enforces_secure_chat: false,

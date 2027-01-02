@@ -7863,6 +7863,9 @@ fn a_remote_mobs_use_with_particles_overridden_off_draws_no_crumbs() {
     });
 }
 
+#[path = "replay_flat_world_tests.rs"]
+mod replay_flat_world_tests;
+
 /// `VehicleEntity`'s synched hurt counters drive the wobble a remote
 /// client draws for a minecart (`AbstractMinecartRenderer` reads
 /// hurtTime/hurtDir/damage), and `AbstractMinecart.animateHurt` flips
