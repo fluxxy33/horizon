@@ -232,11 +232,9 @@ impl Game<'_> {
             .item_tags
             .get("minecraft:fishes")
             .is_some_and(|t| t.contains(&*item));
-        let damageable = self
-            .res
-            .items()
-            .get(&item)
-            .is_some_and(|i| i.max_damage > 0);
+        let damageable = held
+            .as_ref()
+            .is_some_and(|h| horizon_client::stations::is_damageable(self.res.items(), h));
         // Wolf/Cat.mobInteract: an owner's #wolf_collar_dyes /
         // #cat_collar_dyes item dyes the collar; one of the colour the collar
         // already has (or with no dye component) makes the pet sit or stand.

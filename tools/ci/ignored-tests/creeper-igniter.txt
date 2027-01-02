@@ -1,0 +1,3 @@
+# Lighting a creeper reads the prepared mob types, items and tags.
+# PACKAGE TEST TARGET daily REASON, sorted.
+horizon-client game::creatures::creeper_igniter_tests::an_unbreakable_igniter_is_used_up_on_a_creeper lib daily resources

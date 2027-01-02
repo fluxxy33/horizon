@@ -1200,6 +1200,8 @@ mod conversion_subscriber_tests;
 #[path = "tests/conversion_tag_tests.rs"]
 mod conversion_tag_tests;
 #[cfg(test)]
+mod creeper_igniter_tests;
+#[cfg(test)]
 #[path = "tests/damage_type_tests.rs"]
 mod damage_type_tests;
 #[cfg(test)]
