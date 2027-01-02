@@ -5,6 +5,7 @@ horizon-client game::native_replay_tests::a_replay_keeps_gameplay_input_off_and_
 horizon-client game::native_replay_tests::a_client_mod_opens_recordings_by_id_at_the_frames_end lib daily resources
 horizon-client game::native_replay_tests::a_replay_open_never_displaces_a_joining_or_multiplayer_session lib daily resources
 horizon-client game::native_replay_tests::marker_edits_save_a_mods_replay_only_into_the_archive_it_opened lib daily resources
+horizon-client game::remote::tests::replay_effect_tests::a_recording_opens_with_the_players_effects lib daily resources
 horizon-client game::native_replay_tests::a_control_socket_seek_to_the_end_brings_the_world_there lib daily resources
 horizon-client game::native_replay_tests::a_replay_with_a_late_login_is_set_up_before_it_is_heard_open lib daily resources
 horizon-client game::native_replay_tests::save_and_quit_during_a_read_opens_no_replay lib daily resources

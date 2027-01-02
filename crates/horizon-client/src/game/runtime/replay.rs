@@ -1366,6 +1366,27 @@ impl Game<'_> {
             record_cb(packet);
         }
 
+        // The player's own effects: night vision and darkness change what the replay shows.
+        for effect in &self.potions.effects.list {
+            let id = r
+                .builtin
+                .get("minecraft:mob_effect")
+                .and_then(|effects| effects.id(horizon_client::brewing::namespaced(effect.id)));
+            if let Some(id) = id {
+                record_cb(
+                    horizon_protocol::packets::play::Clientbound::UpdateMobEffect(
+                        horizon_protocol::packets::play::UpdateMobEffect {
+                            id: r.entity_id,
+                            effect: id,
+                            amplifier: effect.amplifier,
+                            duration: effect.duration,
+                            flags: horizon_client::effects::PlayerEffects::flags(effect),
+                        },
+                    ),
+                );
+            }
+        }
+
         // 2c. The recording player's own tab entry, so the replay shows their skin.
         if let Some(entry) = self.remote.as_ref().and_then(|r| r.recorder_tab_entry()) {
             record_cb(entry);

@@ -8611,5 +8611,8 @@ fn an_emptied_dropped_item_reads_no_stack() {
     });
 }
 
+#[path = "replay_effect_tests.rs"]
+mod replay_effect_tests;
+
 #[path = "replay_packet_tests.rs"]
 mod replay_packet_tests;
