@@ -244,8 +244,10 @@ fn slots(w: &MobWorld, halves: &[[i32; 3]]) -> Vec<([i32; 3], usize, Option<Item
 }
 fn max_stack(w: &MobWorld, s: &ItemStack) -> u32 {
     w.items
-        .and_then(|i| i.get(&s.item))
-        .map_or(64, |i| i.max_stack)
+        .map_or_else(
+            || s.own_max_stack_size().unwrap_or(64),
+            |items| s.max_stack_size(items),
+        )
         .max(1)
 }
 

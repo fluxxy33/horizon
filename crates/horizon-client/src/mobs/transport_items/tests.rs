@@ -889,3 +889,40 @@ fn a_golem_loaded_with_an_item_in_hand_puts_it_in_a_chest() {
     assert_eq!(h.count_in_be(right, "minecraft:diamond"), 5);
     assert_eq!(golem.extra.main_hand_stack(), None);
 }
+
+/// `addItemsToContainer` fills a stack up to `ItemStack.getMaxStackSize`, the stack's own.
+#[test]
+fn a_golem_fills_a_stack_to_its_own_limit() {
+    let limited = |count| {
+        let mut stack = ItemStack::new("minecraft:diamond", count);
+        stack.data_mut().set_other(
+            "minecraft:max_stack_size",
+            Some(horizon_core::nbt::Tag::Int(16)),
+        );
+        stack
+    };
+    let mut h = TransportHarness::new();
+    let left = [0, 64, 0];
+    let right = [1, 64, 0];
+    for (pos, state) in [(left, h.chest_left), (right, h.chest_right)] {
+        h.world.set(pos[0], pos[1], pos[2], state).unwrap();
+        let mut slots = vec![None; 27];
+        if pos == right {
+            slots[0] = Some(limited(15));
+        }
+        h.world
+            .block_entities
+            .insert((pos[0], pos[1], pos[2]), BlockEntity::Chest(slots));
+    }
+    let mut golem = copper_golem_at(Vec3::new(0.5, 64.0, 1.3));
+    set_held(&mut golem, Some(limited(5)));
+    let mut transport = h.start_interaction(&mut golem, left);
+    for t in 32..=61 {
+        h.step(&mut transport, &mut golem, t);
+    }
+    let Some(BlockEntity::Chest(slots)) = h.world.block_entities.get(&(1, 64, 0)) else {
+        panic!("the chest is gone");
+    };
+    let counts: Vec<_> = slots.iter().flatten().map(|s| s.count).collect();
+    assert_eq!(counts, [16, 4]);
+}
