@@ -14,9 +14,9 @@ use horizon_core::{
 use std::{io, path::Path};
 
 /// About the most memory one template may take loaded, as [`loaded_bytes`] counts it. The largest
-/// in the published mods, the start of YUNG's Better Ocean Monuments with 607,824 blocks, takes
-/// 59 % of it; vanilla's largest 3 %.
-const MAX_LOADED_BYTES: usize = 512 << 20;
+/// known in the published mods, the Kisegi Sanctuary of When Dungeons Arise, takes about 671 MiB;
+/// its Keep Kayra, with about 1,230,000 blocks, 615 MiB; vanilla's largest 15 MiB.
+const MAX_LOADED_BYTES: usize = 768 << 20;
 
 /// A template's unpacked file, known to be within the limits.
 pub struct TemplateFile(Vec<u8>);
@@ -197,9 +197,9 @@ mod tests {
         let entity = Tag::compound([("nbt", empty())]);
         let text = Tag::compound([("text", Tag::String("a".repeat(60_000).as_str().into()))]);
         for lists in [
-            vec![("entities", vec![entity; 1 << 20])],
+            vec![("entities", vec![entity; 3 << 19])],
             vec![
-                ("blocks", vec![block(None); 1000]),
+                ("blocks", vec![block(None); 2000]),
                 ("palettes", vec![palette.clone(); 10_000]),
             ],
             vec![
@@ -210,20 +210,20 @@ mod tests {
             let stored = stored(lists);
             assert!(stored.len() < MIB / 2, "{} bytes stored", stored.len());
             let error = TemplateFile::unpack(&stored).err().unwrap().to_string();
-            assert!(error.contains("more than the 512 MiB"), "{error}");
+            assert!(error.contains("more than the 768 MiB"), "{error}");
         }
     }
 
-    /// As many blocks as the largest template in the published mods has.
+    /// As many blocks as the Keep Kayra of When Dungeons Arise has.
     #[test]
-    fn the_largest_published_template_fits() {
+    fn a_large_published_template_fits() {
         let stored = stored(vec![
-            ("blocks", vec![block(None); 607_824]),
+            ("blocks", vec![block(None); 1_230_000]),
             ("palette", vec![Tag::Compound(Default::default())]),
         ]);
         let file = TemplateFile::unpack(&stored).unwrap();
         let share = loaded_bytes(&file.0).unwrap() * 100 / MAX_LOADED_BYTES;
-        assert!((40..70).contains(&share), "{share} % of the budget");
+        assert!((70..90).contains(&share), "{share} % of the budget");
     }
 
     /// A file is given up on at the stored and at the unpacked limit, not read or unpacked whole.
