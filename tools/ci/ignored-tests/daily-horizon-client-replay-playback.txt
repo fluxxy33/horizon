@@ -2,6 +2,7 @@
 # PACKAGE TEST TARGET daily REASON
 horizon-client game::native_replay_tests::a_client_mod_drives_the_replay_and_hears_its_clock_once_a_move lib daily resources
 horizon-client game::native_replay_tests::a_replay_keeps_gameplay_input_off_and_leaves_mods_the_wheel lib daily resources
+horizon-client game::remote::tests::replay_game_mode_tests::a_recording_opens_in_the_players_game_mode lib daily resources
 horizon-client game::native_replay_tests::a_client_mod_opens_recordings_by_id_at_the_frames_end lib daily resources
 horizon-client game::native_replay_tests::a_replay_open_never_displaces_a_joining_or_multiplayer_session lib daily resources
 horizon-client game::native_replay_tests::marker_edits_save_a_mods_replay_only_into_the_archive_it_opened lib daily resources

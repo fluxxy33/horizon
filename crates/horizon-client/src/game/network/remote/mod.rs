@@ -823,7 +823,7 @@ pub(super) struct Remote {
     flash_on_set_health: bool,
     /// Own damage already felt with the hurt sound, before SetHealth.
     hurt_feedback_tick: Option<i32>,
-    game_mode: i32,
+    pub(in crate::game) game_mode: i32,
     pub chat: Vec<(String, Instant)>,
     /// Lines received since joining, for the control socket's events.
     pub chat_received: u64,

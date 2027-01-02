@@ -7781,6 +7781,9 @@ fn a_servers_player_gets_its_skin_with_chat_open_or_the_hud_hidden() {
     });
 }
 
+#[path = "replay_game_mode_tests.rs"]
+mod replay_game_mode_tests;
+
 /// `LivingEntity.updateUsingItem` draws the use crumbs for every living
 /// copy: a remote mob with a particle-bearing consumable in its hand (here
 /// a wandering trader eating at the emit tick) puffs item crumbs at its

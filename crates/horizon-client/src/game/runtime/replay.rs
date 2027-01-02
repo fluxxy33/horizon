@@ -1316,7 +1316,7 @@ impl Game<'_> {
                         .id("minecraft:dimension_type", &r.dimension.name)
                         .unwrap_or(0),
                     dimension: r.level.clone(),
-                    game_type: 0,
+                    game_type: r.game_mode,
                     previous_game_type: None,
                     flat: false,
                     last_death: None,
