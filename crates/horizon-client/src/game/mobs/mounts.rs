@@ -2819,6 +2819,18 @@ mod tests {
                 assert_eq!(shown.sounds, heard, "{kind}");
             }
         }
+        // Pig.mobInteract: food is eaten before it is a saddle.
+        let mut carrot = ItemStack::new("minecraft:carrot", 1);
+        let fields = [
+            ("slot", Tag::String("saddle".into())),
+            ("equip_on_interact", Tag::Byte(1)),
+        ];
+        carrot
+            .data_mut()
+            .set_other("minecraft:equippable", Some(Tag::compound(fields)));
+        mount(&mut game, "minecraft:pig", 1, at, 7);
+        click(&mut game, carrot);
+        assert!(!game.mobs[0].extra.saddled());
     }
 
     /// `LivingEntity.onEquipItem`: a saddle or horse armour plays its equip sound
