@@ -404,6 +404,8 @@ fn a_click_equips_any_mob_with_an_equip_on_interact_item() {
     use horizon_core::nbt::Tag;
     fixture(|game| {
         let index = spawn(game, "minecraft:zombie", 7);
+        // onEquipItem is silent before the first tick.
+        game.mobs[index].first_tick = false;
         let hat = |equips: bool| {
             let mut stack = ItemStack::new("minecraft:stick", 2);
             stack.data_mut().set_other(

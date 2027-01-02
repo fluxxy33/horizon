@@ -279,31 +279,40 @@ impl Game<'_> {
         self.process_level_events()?;
         Ok(removed)
     }
-    /// `ItemStack.interactLivingEntity`, after the mob's own action passed: an item whose
-    /// `equippable` has `equip_on_interact` goes on the mob (`Equippable.equipOnTarget`).
-    pub(super) fn equip_clicked_mob(&mut self, target: Option<InteractTarget>) -> bool {
-        use super::dispenser::{Slot, equip_sound, mob_can_use_slot, mob_set_slot, mob_slot_item};
+    /// The free slot of mob `index` a click puts `stack` in (`Equippable.equipOnTarget`).
+    pub(super) fn click_equip_slot(
+        &self,
+        index: usize,
+        stack: &ItemStack,
+    ) -> Option<super::dispenser::Slot> {
+        use super::dispenser::{Slot, mob_can_use_slot, mob_slot_item};
         use horizon_client::{item_sync, mobs::equip};
-        let Some(stack) = self.held().filter(|stack| stack.count > 0).cloned() else {
-            return false;
-        };
-        let items = self.res.items();
-        if self.spectator() || !item_sync::equip_on_interact(&stack, items) {
-            return false;
+        let (m, items) = (&self.mobs[index], self.res.items());
+        if self.spectator() || stack.count == 0 || !item_sync::equip_on_interact(stack, items) {
+            return None;
         }
-        let Some(index) = self.mob_interaction_target(target) else {
-            return false;
-        };
-        let m = &self.mobs[index];
-        let Some(slot) = equip::equippable(items, &stack)
+        equip::equippable(items, stack)
             .filter(|e| e.allows(&m.kind.id, self.entity_type_tags()))
             .and_then(|e| Slot::from_name(e.slot))
             .filter(|&slot| !m.removed && m.alive() && mob_can_use_slot(m, slot))
             .filter(|&slot| mob_slot_item(m, slot).is_none())
-        else {
+    }
+    /// `ItemStack.interactLivingEntity`, after the mob's own action passed: an item whose
+    /// `equippable` has `equip_on_interact` goes on the mob (`Equippable.equipOnTarget`).
+    pub(super) fn equip_clicked_mob(&mut self, target: Option<InteractTarget>) -> bool {
+        use super::dispenser::{equip_sound, mob_set_slot};
+        let Some(stack) = self.held().cloned() else {
             return false;
         };
-        let sound = equip_sound(m, slot, item_sync::equip_sound(&stack, items));
+        let Some(index) = self.mob_interaction_target(target) else {
+            return false;
+        };
+        let Some(slot) = self.click_equip_slot(index, &stack) else {
+            return false;
+        };
+        let m = &self.mobs[index];
+        let sound = horizon_client::item_sync::equip_sound(&stack, self.res.items());
+        let sound = equip_sound(m, slot, sound);
         let sound = self.mod_equip_sound(&stack, slot.name(), sound);
         let m = &mut self.mobs[index];
         let (id, feet) = (m.id, [m.position.x, m.position.y, m.position.z]);
@@ -313,8 +322,10 @@ impl Game<'_> {
         };
         mob_set_slot(m, slot, one);
         horizon_client::mobs::finalize::guarantee_equipped_drop(m, slot as usize);
-        // LivingEntity.onEquipItem: a silent mob draws no seed.
-        if !m.silent
+        // LivingEntity.onEquipItem: nothing before the first tick, and a silent mob draws no seed.
+        let equips = !m.first_tick;
+        if equips
+            && !m.silent
             && let Some(sound) = sound
         {
             let (seed, source) = (m.random.next_long(), m.sound_source().index());
@@ -322,7 +333,9 @@ impl Game<'_> {
                 .play_seeded(&sound, Some(feet), 1.0, 1.0, seed, Some(source));
         }
         self.consume_held_for_transfer();
-        self.mob_equip_event(id, feet, true);
+        if equips {
+            self.mob_equip_event(id, feet, true);
+        }
         self.mob_took_click(id, Some(&stack));
         self.swing_arm();
         true

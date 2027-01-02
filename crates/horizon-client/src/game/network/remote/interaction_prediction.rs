@@ -206,6 +206,16 @@ impl Game<'_> {
                 }
                 return true;
             }
+            // Equippable.equipOnTarget succeeds on the client too: the item is not used after it.
+            if !player
+                && self.with_hand(hand, |g| {
+                    g.held()
+                        .is_some_and(|stack| g.click_equip_slot(i, stack).is_some())
+                })
+            {
+                self.with_hand(hand, Game::swing_arm);
+                return true;
+            }
             if !player
                 && self.with_hand(hand, |g| {
                     g.item_interact_mob(Some(crate::game::InteractTarget {
