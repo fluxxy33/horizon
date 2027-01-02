@@ -330,9 +330,8 @@ impl Game<'_> {
         let l = &s.loom;
         let dye = s.inputs[1]
             .as_ref()
-            .and_then(|d| self.items().get(&d.item))
-            .and_then(|i| i.dye.clone())
-            .unwrap_or_else(|| "white".to_owned());
+            .and_then(|d| self.active_banners().loom_dye(self.items(), d))
+            .unwrap_or_else(|| "white".into());
         let result = s
             .result
             .as_ref()
