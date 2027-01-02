@@ -343,7 +343,7 @@ pub fn villager_item_sense<L: VillagerLevel + ?Sized>(l: &mut L) {
                 m,
                 l.items(),
                 item,
-                villager::food_points(l.items(), item) > 0
+                villager::food_points(l.items(), &e.stack) > 0
                     || picks_up.as_ref().is_some_and(|t| t.contains(&**item))
                     || requested.iter().any(|key| key == &**item),
             );
@@ -422,7 +422,7 @@ pub fn villager_pickups<L: VillagerLevel + ?Sized>(l: &mut L) {
                 &l.mobs()[i],
                 l.items(),
                 &item,
-                villager::food_points(l.items(), &item) > 0
+                villager::food_points(l.items(), &e.stack) > 0
                     || picks_up.as_ref().is_some_and(|t| t.contains(&*item))
                     || requested.iter().any(|key| key == &*item),
             );

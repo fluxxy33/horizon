@@ -881,9 +881,21 @@ fn a_meeting_throws_stacks_carrying_villager_food_at_any_nutrition() {
 #[test]
 fn villager_food_values() {
     let items = &vanilla_food();
-    assert_eq!(food_points(items, "minecraft:bread"), 4);
-    assert_eq!(food_points(items, "minecraft:beetroot"), 1);
-    assert_eq!(food_points(items, "minecraft:apple"), 0);
+    assert_eq!(food_points(items, &stack("minecraft:bread", 1)), 4);
+    assert_eq!(food_points(items, &stack("minecraft:beetroot", 1)), 1);
+    assert_eq!(food_points(items, &stack("minecraft:apple", 1)), 0);
+    // `ItemStack.get(VILLAGER_FOOD)`: the stack's own component, or its removal, goes first.
+    let patched = |item, key: &str, value| {
+        let mut s = stack(item, 1);
+        s.data_mut().set_other(key, Some(value));
+        s
+    };
+    let food = Tag::compound(vec![("nutrition", Tag::Int(6))]);
+    let apple = patched("minecraft:apple", "minecraft:villager_food", food);
+    assert_eq!(food_points(items, &apple), 6);
+    let none = Tag::compound(Vec::<(&str, Tag)>::new());
+    let bread = patched("minecraft:bread", "!minecraft:villager_food", none);
+    assert_eq!(food_points(items, &bread), 0);
 }
 /// A villager's snapshot counts its food by the registry it is taken with:
 /// another registry built since, or alongside, never answers for it.

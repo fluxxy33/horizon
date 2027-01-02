@@ -574,9 +574,18 @@ pub fn gift_table(m: &Mob, maps: &crate::neoforge_mob_maps::NeoForgeMobMaps) -> 
 ///
 /// The value in `items`, the registry the villager lives with: a data pack's
 /// or a mod's item with the component counts, as one with vanilla's four does;
-/// an item the registry lacks feeds nothing.
-pub fn food_points(items: &Items, item: &str) -> i32 {
-    crate::gameplay_knobs::villager_food_points(items, item, items.villager_food(item).unwrap_or(0))
+/// an item the registry lacks feeds nothing. The stack's own component goes first.
+pub fn food_points(items: &Items, stack: &ItemStack) -> i32 {
+    let data = stack.data();
+    let own = data.and_then(|d| d.other("minecraft:villager_food"));
+    let vanilla = if let Some(food) = own {
+        horizon_world::datafix::dynamic::as_int(food.get("nutrition"), 0)
+    } else if data.is_some_and(|d| d.other("!minecraft:villager_food").is_some()) {
+        0
+    } else {
+        items.villager_food(&stack.item).unwrap_or(0)
+    };
+    crate::gameplay_knobs::villager_food_points(items, &stack.item, vanilla)
 }
 /// The farmer's `requestedItems` (`VillagerProfession.FARMER`). Food is picked
 /// up and traded separately, through its villager food value.
@@ -768,7 +777,7 @@ impl Ext {
     pub fn food_in_inventory(&self, items: &Items) -> i32 {
         self.inventory
             .iter()
-            .map(|s| food_points(items, &s.item) * s.count as i32)
+            .map(|s| food_points(items, s) * s.count as i32)
             .sum()
     }
     /// `hasExcessFood` and `wantsMoreFood`.
@@ -786,7 +795,7 @@ impl Ext {
         if self.hungry() {
             let mut slot = 0;
             while slot < self.inventory.len() && self.hungry() {
-                let points = food_points(items, &self.inventory[slot].item);
+                let points = food_points(items, &self.inventory[slot]);
                 if points > 0 {
                     while self.inventory[slot].count > 0 && self.hungry() {
                         self.food_level += points;
