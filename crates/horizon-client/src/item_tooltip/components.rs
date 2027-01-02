@@ -632,10 +632,11 @@ pub fn ominous_bottle_line(
     translate: &dyn Fn(&str) -> Option<String>,
 ) -> Option<(String, u32)> {
     const BAD_OMEN_TICKS: i32 = 120_000;
-    let amplifier = stack
-        .data()
-        .and_then(|d| d.ominous_amplifier)
-        .or_else(|| (&*stack.item == "minecraft:ominous_bottle").then_some(0))?;
+    let amplifier = stack.data().and_then(|d| d.ominous_amplifier).or_else(|| {
+        (&*stack.item == "minecraft:ominous_bottle"
+            && !removes(stack, "minecraft:ominous_bottle_amplifier"))
+        .then_some(0)
+    })?;
     if !display.shows("minecraft:ominous_bottle_amplifier") {
         return None;
     }
@@ -755,7 +756,9 @@ pub fn stew_lines(
     let effects = stack.data().map_or(&[][..], |d| &d.stew_effects[..]);
     // The component is the item's default (empty) on a suspicious stew.
     if !creative
-        || (effects.is_empty() && &*stack.item != "minecraft:suspicious_stew")
+        || (effects.is_empty()
+            && (&*stack.item != "minecraft:suspicious_stew"
+                || removes(stack, "minecraft:suspicious_stew_effects")))
         || !display.shows("minecraft:suspicious_stew_effects")
     {
         return Vec::new();

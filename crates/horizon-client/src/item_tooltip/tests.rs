@@ -54,17 +54,33 @@ fn a_removed_component_has_no_line() {
             instrument_line(&stack, &display, &translate).is_some(),
             bees_line(&stack, &display, &translate).is_some(),
             honey_line(&stack, &display, &translate).is_some(),
+            ominous_bottle_line(&stack, &display, 20.0, &translate).is_some(),
+            !stew_lines(&stack, true, &display, 20.0, &translate).is_empty(),
+            !firework_lines(&stack, None, &translate).is_empty(),
         ]
     };
     let (horn, hive) = ("minecraft:goat_horn", "minecraft:beehive");
-    assert_eq!(lines(horn, None), [true, false, false]);
-    assert_eq!(lines(horn, Some("!minecraft:instrument")), [false; 3]);
-    assert_eq!(lines(hive, None), [false, true, true]);
-    assert_eq!(lines(hive, Some("!minecraft:bees")), [false, false, true]);
-    assert_eq!(
-        lines(hive, Some("!minecraft:block_state")),
-        [false, true, false]
-    );
+    let only = |shown: &[usize]| std::array::from_fn(|i| shown.contains(&i));
+    assert_eq!(lines(hive, None), only(&[1, 2]));
+    assert_eq!(lines(hive, Some("!minecraft:bees")), only(&[2]));
+    assert_eq!(lines(hive, Some("!minecraft:block_state")), only(&[1]));
+    for (item, id, line) in [
+        (horn, "!minecraft:instrument", 0),
+        (
+            "minecraft:ominous_bottle",
+            "!minecraft:ominous_bottle_amplifier",
+            3,
+        ),
+        (
+            "minecraft:suspicious_stew",
+            "!minecraft:suspicious_stew_effects",
+            4,
+        ),
+        ("minecraft:firework_rocket", "!minecraft:fireworks", 5),
+    ] {
+        assert_eq!(lines(item, None), only(&[line]), "{item}");
+        assert_eq!(lines(item, Some(id)), only(&[]), "{item}");
+    }
 }
 
 #[test]
