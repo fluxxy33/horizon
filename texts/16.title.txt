@@ -1,0 +1,1 @@
+parity(mobs): food is eaten before it saddles a pig or strider
