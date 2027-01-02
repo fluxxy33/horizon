@@ -29,7 +29,7 @@ struct Entity {
     data: Vec<(u8, i32, Value)>,
     /// Its worn and held items by `EquipmentSlot` ordinal.
     equipment: Vec<(u8, Option<Stack>)>,
-    /// Its attributes by registry id. Not part of [`EntityMirror::packets`].
+    /// Its attributes by registry id.
     attributes: Vec<AttributeSnapshot>,
     /// Who holds its lead.
     leash_holder: Option<i32>,
@@ -285,6 +285,12 @@ impl EntityMirror {
                     slots: entity.equipment.clone(),
                 }));
             }
+            if !entity.attributes.is_empty() {
+                out.push(C::UpdateAttributes(UpdateAttributes {
+                    id: *id,
+                    values: entity.attributes.clone(),
+                }));
+            }
         }
         for id in &ids {
             let entity = &self.entities[id];
@@ -459,6 +465,32 @@ mod tests {
         assert_eq!(three.pitch, pack_degrees(10.0));
         // The first teleport set the motion; the second added to it.
         assert_eq!(three.velocity, [0.0, 0.75, 0.0]);
+    }
+
+    #[test]
+    fn a_recording_keeps_the_size_of_an_entity_already_in_view() {
+        let scale = |base| AttributeSnapshot {
+            attribute: 25,
+            base,
+            modifiers: Vec::new(),
+        };
+        let mut mirror = EntityMirror::default();
+        mirror.apply(&add(1, [0.0; 3]));
+        for base in [2.0, 3.0] {
+            mirror.apply(&C::UpdateAttributes(UpdateAttributes {
+                id: 1,
+                values: vec![scale(base)],
+            }));
+        }
+        let sent: Vec<_> = mirror
+            .packets()
+            .into_iter()
+            .filter_map(|packet| match packet {
+                C::UpdateAttributes(p) => Some((p.id, p.values)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sent, [(1, vec![scale(3.0)])]);
     }
 
     #[test]
