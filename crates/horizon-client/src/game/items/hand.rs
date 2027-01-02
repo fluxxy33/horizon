@@ -1694,13 +1694,12 @@ impl HandWorld for GameHands<'_, '_> {
         if self.is_air(pos) {
             return false;
         }
-        // Item.canDestroyBlock: swords, tridents and maces cannot break
-        // blocks in creative.
-        let held = self.game.held().map(|s| s.item.to_string());
-        if self.game.creative
-            && held.is_some_and(|i| {
-                i.ends_with("_sword") || i == "minecraft:trident" || i == "minecraft:mace"
-            })
+        // Item.canDestroyBlock: a sword's `tool` component keeps blocks in creative.
+        let game = &*self.game;
+        if !game
+            .res
+            .items()
+            .can_destroy_block(game.held(), game.creative)
         {
             return false;
         }
