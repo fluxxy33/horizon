@@ -336,6 +336,9 @@ impl Game<'_> {
         if equips {
             self.mob_equip_event(id, feet, true);
         }
+        // Player.interactOn: the item's own action on the mob is an interaction too.
+        let ctx = self.who_context(Some(horizon_client::mobs::Who::Player), None);
+        self.post_game_event("minecraft:entity_interact", feet, ctx);
         self.mob_took_click(id, Some(&stack));
         self.swing_arm();
         true

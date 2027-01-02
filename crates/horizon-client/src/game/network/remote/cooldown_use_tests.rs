@@ -436,3 +436,50 @@ fn a_main_hand_click_on_a_boat_that_a_mod_fails_goes_on_to_the_off_hand() {
         });
     });
 }
+
+/// `Equippable.equipOnTarget` succeeds on a client too: one click doesn't put an
+/// `equip_on_interact` item on the mob and use the next one.
+#[test]
+#[ignore = "daily"]
+fn equipping_a_mob_does_not_use_the_held_item() {
+    use horizon_core::nbt::Tag;
+    with_client_game(|game| {
+        let (mut reader, _server) = scene(game);
+        game.pitch = 40.0;
+        for equips in [true, false] {
+            let kind = game
+                .res
+                .mob_types()
+                .get("minecraft:zombie")
+                .unwrap()
+                .clone();
+            let mut zombie = Mob::new(42, kind, Vec3::new(0.5, 64.0, 2.0), 0.0);
+            zombie.health = zombie.attrs.max_health;
+            game.mobs.clear();
+            game.mobs.push(zombie);
+            game.crosshair.mob = crate::game::client_targeting::Pick::Live;
+            game.forced_hit = None;
+            game.crosshair.invalidate_block();
+            let mut hat = ItemStack::new("minecraft:carved_pumpkin", 2);
+            hat.data_mut().set_other(
+                "minecraft:equippable",
+                Some(Tag::compound([
+                    ("slot", Tag::String("head".into())),
+                    ("equip_on_interact", Tag::Byte(equips.into())),
+                ])),
+            );
+            game.inventory[game.selected] = Some(hat);
+            game.offhand = None;
+            let asked = game.swings_asked;
+            game.remote_use(mod_api::InteractionAttempt::Press);
+            let clicks = clicks(&sent(&mut reader));
+            assert_eq!(clicks[0], ("Interact", 0, Some(42)));
+            let used = clicks.contains(&("UseItem", 0, None));
+            assert_eq!(used, !equips, "equips={equips}");
+            if equips {
+                assert_eq!(clicks.len(), 1);
+                assert_eq!(game.swings_asked - asked, 1);
+            }
+        }
+    });
+}

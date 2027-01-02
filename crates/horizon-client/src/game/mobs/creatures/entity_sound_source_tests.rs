@@ -401,6 +401,7 @@ fn a_slimes_attack_is_heard_at_its_feet_unless_silent() {
 #[test]
 #[ignore = "daily"]
 fn a_click_equips_any_mob_with_an_equip_on_interact_item() {
+    use crate::game::sculk::TEST_POSTED_EVENTS;
     use horizon_core::nbt::Tag;
     fixture(|game| {
         let index = spawn(game, "minecraft:zombie", 7);
@@ -425,7 +426,11 @@ fn a_click_equips_any_mob_with_an_equip_on_interact_item() {
             game.inventory[0] = Some(hat(equips));
             game.audio.capture = Some(Vec::new());
             let put_on = held == 1;
+            TEST_POSTED_EVENTS.with(|events| *events.borrow_mut() = Some(Vec::new()));
             assert_eq!(game.equip_clicked_mob(target(7)), put_on);
+            let posted = TEST_POSTED_EVENTS.with(|events| events.borrow_mut().take().unwrap());
+            let clicks = posted.iter().filter(|e| e.0 == "minecraft:entity_interact");
+            assert_eq!(clicks.count(), usize::from(put_on));
             assert_eq!(game.inventory[0].as_ref().unwrap().count, held);
             assert_eq!(
                 heard(game, "minecraft:block.bell.use").len(),
