@@ -370,12 +370,9 @@ impl Game<'_> {
                         stack.count = count.max(0) as u32;
                     }
                     "minecraft:set_damage" => {
-                        let max = self
-                            .res
-                            .items()
-                            .get(&stack.item)
-                            .map_or(0, |i| i.max_damage);
-                        if max > 0 {
+                        let items = self.res.items();
+                        let max = horizon_client::stations::max_damage(items, &stack);
+                        if horizon_client::stations::is_damageable(items, &stack) {
                             let damage = &self.read_stored_numbers(&m["damage"], false);
                             let f = if let Some(f) = damage.as_f64() {
                                 f as f32

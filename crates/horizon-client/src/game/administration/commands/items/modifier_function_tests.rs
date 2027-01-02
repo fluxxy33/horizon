@@ -43,6 +43,14 @@ fn item_modify_runs_the_functions_of_a_loot_table() {
         let stack = modified(item, function);
         assert_eq!((&*stack.item, stack.count), want, "{function}");
     }
+    // `SetItemDamageFunction`: a share of the stack's own `max_damage`, if it can be damaged.
+    for (item, want) in [
+        ("diamond_sword[max_damage=100]", 50),
+        ("diamond_sword[unbreakable={}]", 0),
+    ] {
+        let stack = modified(item, "{type:\"set_damage\",damage:0.5}");
+        assert_eq!(stack.damage, want, "{item}");
+    }
     let sword = modified(
         "diamond_sword",
         "{type:\"enchant_randomly\",options:\"mending\"}",
