@@ -89,12 +89,12 @@ pub fn piglin_can_replace<L: PiglinLevel + ?Sized>(
 }
 /// `SimpleContainer.canAddItem` on the piglin's eight slots.
 pub fn piglin_can_add<L: PiglinLevel + ?Sized>(l: &L, m: &Mob, stack: &ItemStack) -> bool {
-    let max = l.piglin_max_stack(&stack.item);
+    let max = l.piglin_max_stack(stack);
     let slots = villager::inventory_size(Species::Piglin);
     villager::container_can_add(&m.extra.inventory, stack, max, slots)
 }
-pub fn piglin_max_stack<L: PiglinLevel + ?Sized>(l: &L, item: &str) -> u32 {
-    l.world_items().get(item).map_or(64, |i| i.max_stack)
+pub fn piglin_max_stack<L: PiglinLevel + ?Sized>(l: &L, stack: &ItemStack) -> u32 {
+    stack.max_stack_size(l.world_items())
 }
 /// `Piglin.wantsToPickUp` (`canPickUpLoot`) and `PiglinAi.wantsToPickup`: babies ignore
 /// their own item tag, but can pick up currency and other loved items just like adults.
@@ -166,7 +166,7 @@ pub fn piglin_equip<L: PiglinLevel + ?Sized>(l: &mut L, index: usize, stack: &It
 /// `PiglinAi.putInInventory`: what does not fit is thrown at a random
 /// spot nearby.
 pub fn piglin_stash<L: PiglinLevel + ?Sized>(l: &mut L, index: usize, stack: ItemStack) {
-    let max = l.piglin_max_stack(&stack.item);
+    let max = l.piglin_max_stack(&stack);
     let p = l.parts();
     let m = &mut p.mobs[index];
     let slots = villager::inventory_size(Species::Piglin);

@@ -678,8 +678,9 @@ pub(crate) fn reload_container(
 
 /// `SimpleContainer.addItem` on a container of `slots` slots held as
 /// [`put_container_slot`] leaves it: fill the stacks of the same item and
-/// components below `max_stack`, then the free slots from the first one on;
-/// the part that did not fit is returned.
+/// components below `max_stack`, then the first free slot takes the rest
+/// (`moveItemToEmptySlots`), which `setItem` cuts to `max_stack`. Without a
+/// free slot the part that did not fit is returned.
 pub fn add_to_container(
     inventory: &mut Vec<ItemStack>,
     mut stack: ItemStack,
@@ -700,13 +701,9 @@ pub fn add_to_container(
         if inventory.get(slot).is_some_and(|s| s.count > 0) {
             continue;
         }
-        let n = stack.count.min(max_stack);
-        let part = ItemStack {
-            count: n,
-            ..stack.clone()
-        };
-        put_container_slot(inventory, slot, Some(part));
-        stack.count -= n;
+        stack.count = stack.count.min(max_stack);
+        put_container_slot(inventory, slot, Some(stack));
+        return None;
     }
     (stack.count > 0).then_some(stack)
 }

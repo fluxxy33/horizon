@@ -736,9 +736,12 @@ fn willingness_to_breed_needs_twelve_food_points() {
 #[test]
 fn the_inventory_has_eight_stacking_slots() {
     let mut e = Ext::default();
+    // moveItemToEmptySlots, then setItem's limitSize: one slot takes the whole stack and cuts it.
     assert!(e.add_item(stack("minecraft:bread", 100), 64).is_none());
-    assert_eq!(e.inventory.len(), 2);
+    assert_eq!(e.inventory.len(), 1);
     assert_eq!(e.inventory[0].count, 64);
+    assert!(e.add_item(stack("minecraft:bread", 36), 64).is_none());
+    assert_eq!(e.inventory.len(), 2);
     for i in 0..6 {
         assert!(
             e.add_item(stack(&format!("minecraft:item_{i}"), 1), 64)

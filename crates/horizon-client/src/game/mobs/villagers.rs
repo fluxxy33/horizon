@@ -861,6 +861,68 @@ mod pickup_reach_tests {
         });
     }
 
+    /// `SimpleContainer.addItem`: bread without `max_stack_size` is picked up at a limit of 1, as
+    /// a saved inventory is read back, so a reload loses nothing.
+    #[test]
+    #[ignore = "daily"]
+    fn a_villager_and_a_piglin_pick_up_by_the_stacks_own_limit() {
+        use horizon_core::nbt::Tag;
+        let carried = |tag: &Tag| match tag.get("Inventory") {
+            Some(Tag::List(stacks)) => stacks
+                .iter()
+                .filter_map(horizon_client::save::item_from_nbt)
+                .map(|stack| stack.count)
+                .collect::<Vec<_>>(),
+            _ => Vec::new(),
+        };
+        mod_platform::testing::with_mods(Vec::new().into(), || {
+            crate::game::native_entity_refs::tests::with_game(|game| {
+                game.build_registries();
+                game.set_allow_commands(true);
+                game.world.chunks.insert(
+                    (0, 0),
+                    std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
+                );
+                for (kind, item) in [("villager", "bread"), ("piglin", "gold_nugget")] {
+                    game.mobs.clear();
+                    game.dropped.clear();
+                    assert!(game.run_command(&format!(
+                        "summon {kind} 5.5 100 5.5 {{CanPickUpLoot:1b,IsImmuneToZombification:1b}}"
+                    )));
+                    let id = game.mobs[0].id;
+                    game.creatures.ticked.insert(id);
+                    let mut stack = ItemStack::new(&format!("minecraft:{item}"), 20);
+                    stack.data_mut().set_other(
+                        "!minecraft:max_stack_size",
+                        Some(Tag::compound(Vec::<(&str, Tag)>::new())),
+                    );
+                    for count in [20, 1] {
+                        let stack = ItemStack {
+                            count,
+                            ..stack.clone()
+                        };
+                        game.spawn_item(stack, [5.5, 100.0, 5.5], [0.0; 3], 0);
+                        game.villager_pickups();
+                        game.piglin_pickups();
+                        assert!(game.dropped.is_empty(), "{kind}: {count}");
+                    }
+                    let saved = game
+                        .command_target_nbt(crate::game::commands::Target::Mob(id))
+                        .unwrap();
+                    assert_eq!(carried(&saved), [1, 1], "{kind}");
+                    game.mobs.clear();
+                    game.world.queue_entity_nbt((0, 0), vec![saved]);
+                    game.spawn_loaded_entities();
+                    let id = game.mobs[0].id;
+                    let again = game
+                        .command_target_nbt(crate::game::commands::Target::Mob(id))
+                        .unwrap();
+                    assert_eq!(carried(&again), [1, 1], "{kind} reloaded");
+                }
+            })
+        });
+    }
+
     /// #20559, measured in vanilla: a villager takes bread whose centre is 1.35 blocks away,
     /// as the boxes overlap. Without an overlap it doesn't: `AABB.intersects` is strict, and the
     /// reach has no height, so an item under its feet or over its head is out.

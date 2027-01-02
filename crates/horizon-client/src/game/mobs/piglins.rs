@@ -260,8 +260,8 @@ impl Game<'_> {
     fn piglin_can_add(&self, m: &Mob, stack: &ItemStack) -> bool {
         horizon_gameplay::piglins::piglin_can_add(self, m, stack)
     }
-    fn piglin_max_stack(&self, item: &str) -> u32 {
-        horizon_gameplay::piglins::piglin_max_stack(self, item)
+    fn piglin_max_stack(&self, stack: &ItemStack) -> u32 {
+        horizon_gameplay::piglins::piglin_max_stack(self, stack)
     }
     /// `PiglinAi.wantsToPickup`: babies ignore their own item tag, but can
     /// pick up currency and other loved items just like adults.
@@ -626,8 +626,8 @@ impl PiglinLevel for Game<'_> {
     fn piglin_can_add(&self, m: &Mob, stack: &ItemStack) -> bool {
         Game::piglin_can_add(self, m, stack)
     }
-    fn piglin_max_stack(&self, item: &str) -> u32 {
-        Game::piglin_max_stack(self, item)
+    fn piglin_max_stack(&self, stack: &ItemStack) -> u32 {
+        Game::piglin_max_stack(self, stack)
     }
     fn piglin_wants(&self, m: &Mob, stack: &ItemStack) -> bool {
         Game::piglin_wants(self, m, stack)

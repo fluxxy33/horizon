@@ -347,7 +347,8 @@ pub fn villager_item_sense<L: VillagerLevel + ?Sized>(l: &mut L) {
                     || picks_up.as_ref().is_some_and(|t| t.contains(&**item))
                     || requested.iter().any(|key| key == &**item),
             );
-            let fits = villager::ext(m).is_none_or(|x| x.can_add(&e.stack, l.item_max_stack(item)));
+            let fits = villager::ext(m)
+                .is_none_or(|x| x.can_add(&e.stack, e.stack.max_stack_size(l.items())));
             // ItemEntity's eye height is 0.2125.
             let at = Vec3::new(
                 e.position.x,
@@ -430,8 +431,8 @@ pub fn villager_pickups<L: VillagerLevel + ?Sized>(l: &mut L) {
                 j += 1;
                 continue;
             }
-            let max = l.item_max_stack(&item);
             let stack = l.dropped()[j].stack.clone();
+            let max = stack.max_stack_size(l.items());
             if !villager::ext_mut(&mut l.parts().mobs[i]).can_add(&stack, max) {
                 j += 1;
                 continue;

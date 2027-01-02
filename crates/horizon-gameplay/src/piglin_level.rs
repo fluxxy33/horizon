@@ -26,7 +26,7 @@ pub trait PiglinLevel: MobLevel {
     fn piglin_slot(&self, item: &str) -> usize;
     fn piglin_can_replace(&self, m: &Mob, stack: &ItemStack, slot: usize) -> bool;
     fn piglin_can_add(&self, m: &Mob, stack: &ItemStack) -> bool;
-    fn piglin_max_stack(&self, item: &str) -> u32;
+    fn piglin_max_stack(&self, stack: &ItemStack) -> u32;
     fn piglin_wants(&self, m: &Mob, stack: &ItemStack) -> bool;
     fn piglin_equip(&mut self, index: usize, stack: &ItemStack) -> bool;
     fn piglin_stash(&mut self, index: usize, stack: ItemStack);
