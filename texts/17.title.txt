@@ -1,0 +1,1 @@
+bug(mods): a pack reload that waits for its shaders reports the compile
