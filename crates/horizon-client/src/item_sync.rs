@@ -444,6 +444,13 @@ pub fn sheared_from(stack: &ItemStack, slot: &str) -> Option<Option<String>> {
     Some(Some(sound.into()))
 }
 
+/// The `SoundEvent.fixedRange` of an inline [`sheared_from`] sound.
+pub fn shearing_sound_range(stack: &ItemStack) -> Option<f32> {
+    let equippable = stack.data()?.other("minecraft:equippable")?;
+    let range = equippable.get("shearing_sound")?.get("range")?;
+    horizon_items::properties::component_float(range)
+}
+
 /// `Equippable.damageOnHurt`: a present component's field (default true),
 /// a removed component false, else the item's prototype.
 pub fn damage_on_hurt(stack: &ItemStack, default: bool) -> bool {

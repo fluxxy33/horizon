@@ -309,8 +309,10 @@ impl Game<'_> {
         }
         // Entity.playSound: on the mob's own source, nothing from a silent mob.
         if !silent && let Some(sound) = sound {
+            let range = horizon_client::item_sync::shearing_sound_range(&stack);
+            let at = Some([at.x, at.y, at.z]);
             self.audio
-                .play_on(source.index(), sound, Some([at.x, at.y, at.z]), 1.0, 1.0);
+                .play_on_with_range(source.index(), sound, at, 1.0, 1.0, range);
         }
     }
     /// `Pig` / `Strider.mobInteract`: saddle an adult, or ride a saddled one.
