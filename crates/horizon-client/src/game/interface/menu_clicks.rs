@@ -78,10 +78,7 @@ impl Game<'_> {
         let count = if button == 0 {
             1
         } else if self.creative_inventory_open() {
-            let max = world_items!(self)
-                .get(&old.item)
-                .map_or(64, |i| i.max_stack);
-            old.count.min(max)
+            old.count.min(old.max_stack_size(world_items!(self)))
         } else {
             old.count
         };
