@@ -743,6 +743,7 @@ impl Game<'_> {
             destroying: None,
             destroying_item: None,
             is_destroying: false,
+            last_recorded_crack: None,
             interaction_swing: [true; 2],
             destroy_delay: 0,
             input: Default::default(),

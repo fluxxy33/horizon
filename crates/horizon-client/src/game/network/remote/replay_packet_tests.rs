@@ -92,6 +92,45 @@ fn anonymous_players_spawn_from_the_snapshot_and_the_stream() {
 
 #[test]
 #[ignore = "daily"]
+fn a_recording_keeps_the_players_own_digging() {
+    use horizon_core::geometry::Vec3;
+    with_client_game(|game| {
+        game.init_remote_for_replay().unwrap();
+        game.remote.as_mut().unwrap().entity_id = 1;
+        let at = Vec3::new(4.5, 65.0, 4.5);
+        game.player = Some(horizon_client::motion::PlayerMotion::new(game.motion, at).unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let started = game.begin_studio_recording(dir.path(), "dig.mcpr");
+        assert!(started.is_ok());
+        for progress in [0.0, 0.31, 0.35, 0.42] {
+            game.mining = Some(crate::game::Mining {
+                pos: [4, 64, 4],
+                progress,
+                per_tick: 0.0,
+                ticks: 1,
+            });
+            game.remote_send_state(0);
+        }
+        game.mining = None;
+        game.remote_send_state(0);
+        let session = &game.remote.as_ref().unwrap().session;
+        let path = session.stop_recording().unwrap().unwrap();
+        let mut reader = horizon_client::studio::McprReader::open(&path).unwrap();
+        let mut cracks = Vec::new();
+        while let Some(packet) = reader.next_packet().unwrap() {
+            if let Ok(C::BlockDestruction(p)) = C::decode(packet.id, &packet.payload) {
+                assert_eq!(p.id, 1);
+                cracks.push((p.progress < 10).then_some((p.pos, p.progress)));
+            }
+        }
+        // One packet a stage, then the clear.
+        let at = [4, 64, 4];
+        assert_eq!(cracks, [Some((at, 3)), Some((at, 4)), None]);
+    });
+}
+
+#[test]
+#[ignore = "daily"]
 fn rewinding_before_the_recorders_swing_clears_it() {
     with_client_game(|game| {
         game.init_remote_for_replay().unwrap();

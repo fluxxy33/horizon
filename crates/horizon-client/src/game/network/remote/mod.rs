@@ -934,6 +934,8 @@ pub(super) struct Remote {
     /// one ends (`destroyBlockPos` is written only when a break starts), so a dig resumed on the
     /// same block and item sends no new START and the server keeps its clock (arismoko/horizon#4124).
     is_destroying: bool,
+    /// The player's own crack as the recording has it: the server sends theirs to others only.
+    last_recorded_crack: Option<([i32; 3], u8)>,
     /// Per-hand swing policy, restored when the current input attempt ends.
     pub(in crate::game) interaction_swing: [bool; 2],
     destroy_delay: u32,

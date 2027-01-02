@@ -207,6 +207,21 @@ impl Game<'_> {
                 r.session.record_clientbound(&pkt);
             }
         }
+        let crack = self.mining.as_ref().and_then(|m| Some((m.pos, m.stage()?)));
+        if r.session.is_recording() && crack != r.last_recorded_crack {
+            // Any stage outside 0..10 clears the digger's crack.
+            let (pos, progress) = crack.unwrap_or(([0; 3], 255));
+            r.last_recorded_crack = crack;
+            r.session.record_clientbound(
+                &horizon_protocol::packets::play::Clientbound::BlockDestruction(
+                    horizon_protocol::packets::play::BlockDestruction {
+                        id: r.entity_id,
+                        pos,
+                        progress,
+                    },
+                ),
+            );
+        }
         // Creative inventory edits are sent slot by slot (SetCreativeModeSlot).
         let mut creative_slots = Vec::new();
         if self.creative {
