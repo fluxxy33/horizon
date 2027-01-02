@@ -1361,6 +1361,39 @@ impl Game<'_> {
         );
         record_cb(player_pos);
 
+        // The rest of what a server sends with a level (`PlayerList.sendLevelInfo`): the border,
+        // the spawn compasses point at and `/tick`'s rate and freeze.
+        record_cb(
+            horizon_protocol::packets::play::Clientbound::InitializeBorder(
+                crate::lan::border::initialize(&self.border),
+            ),
+        );
+        if let (Some(spawn), Some(dimension)) = (self.spawn, r.spawn_dimension.clone()) {
+            record_cb(
+                horizon_protocol::packets::play::Clientbound::SetDefaultSpawnPosition(
+                    horizon_protocol::packets::play::SetDefaultSpawnPosition {
+                        pos: horizon_protocol::packets::play::GlobalPos {
+                            dimension,
+                            pos: [spawn.x, spawn.y, spawn.z].map(|v| v.floor() as i32),
+                        },
+                        yaw: 0.0,
+                        pitch: 0.0,
+                    },
+                ),
+            );
+        }
+        record_cb(horizon_protocol::packets::play::Clientbound::TickingState(
+            horizon_protocol::packets::play::TickingState {
+                rate: self.clock.rate(),
+                frozen: self.clock.frozen(),
+            },
+        ));
+        record_cb(horizon_protocol::packets::play::Clientbound::TickingStep(
+            horizon_protocol::packets::play::TickingStep {
+                steps: self.clock.frozen_ticks_to_run(),
+            },
+        ));
+
         // 2b. The time, weather, inventory and vitals the server sent long before this recording.
         for packet in horizon_client::studio::snapshot::packets(&self.session_snapshot_state(r)) {
             record_cb(packet);

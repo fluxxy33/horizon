@@ -16,6 +16,9 @@ use std::sync::Arc;
 #[path = "sync_parity_tests.rs"]
 mod sync_parity_tests;
 
+#[path = "replay_level_tests.rs"]
+mod replay_level_tests;
+
 mod predicted_block_notice_tests {
     include!("predicted_block_notice_tests.rs");
 }
