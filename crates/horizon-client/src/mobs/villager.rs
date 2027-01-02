@@ -839,14 +839,14 @@ impl Ext {
     pub fn take_half_stack(
         &mut self,
         wanted: impl Fn(&ItemStack) -> bool,
-        max_stack: impl Fn(&str) -> u32,
+        max_stack: impl Fn(&ItemStack) -> u32,
     ) -> Option<ItemStack> {
         for i in 0..self.inventory.len() {
             let s = &self.inventory[i];
             if s.count == 0 || !wanted(s) {
                 continue;
             }
-            let count = if s.count > max_stack(&s.item) / 2 {
+            let count = if s.count > max_stack(s) / 2 {
                 s.count / 2
             } else if s.count > 24 {
                 s.count - 24
@@ -974,7 +974,7 @@ pub fn meet(
     items: &Items,
     table: &ResolvedProfessions,
 ) -> Meeting {
-    let max_stack = |item: &str| items.get(item).map_or(64, |i| i.max_stack);
+    let max_stack = |s: &ItemStack| s.max_stack_size(items);
     let ready = ext(&mobs[a]).is_none_or(|e| e.can_gossip(now))
         && ext(&mobs[b]).is_none_or(|e| e.can_gossip(now));
     let mut new_gossip = 0;

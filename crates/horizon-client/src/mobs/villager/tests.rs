@@ -791,7 +791,7 @@ fn half_stacks_are_thrown() {
         ],
         ..Default::default()
     };
-    let max = |_: &str| 64;
+    let max = |_: &ItemStack| 64;
     // Bread is under half a stack and under 24: nothing.
     assert!(
         e.take_half_stack(|s| &*s.item == "minecraft:bread", max)
@@ -927,4 +927,25 @@ fn villager_data_finalized_matches_vanilla_load_and_save() {
         .0;
     read_nbt(&mut flagged, &flag_tag);
     assert_eq!(finalized_byte(&flagged), Some(Tag::Byte(1)));
+}
+
+/// `TradeWithVillager.throwHalfStack` halves a stack over half its own `getMaxStackSize`.
+#[test]
+fn a_thrown_half_goes_by_the_stacks_own_limit() {
+    let items = vanilla_food();
+    let mut mobs = crate::join_seq::JoinList::default();
+    for food in [10, 0] {
+        let mut m = villager();
+        if food > 0 {
+            let mut bread = stack("minecraft:bread", food);
+            bread
+                .data_mut()
+                .set_other("minecraft:max_stack_size", Some(Tag::Int(16)));
+            ext_mut(&mut m).inventory.push(bread);
+        }
+        mobs.push(m);
+    }
+    let thrown = meet(&mut mobs, 0, 1, 10_000, &items, profession_table()).thrown;
+    let counts: Vec<_> = thrown.iter().map(|s| s.count).collect();
+    assert_eq!(counts, [5], "10 of at most 16 are over half a stack");
 }
