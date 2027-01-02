@@ -667,6 +667,17 @@ fn any_consumed_item_gives_its_potion_and_bad_omen() {
     assert_eq!(game.potions.effects.amplifier("speed"), Some(1));
     assert_eq!(game.potions.effects.amplifier("bad_omen"), Some(2));
 
+    // A potion and an ominous bottle each give what the other's component holds.
+    let speed = |item: &str| with_custom_effects(ItemStack::new(item, 1), &[("speed", 600, 1)]);
+    let mut potion = speed("minecraft:potion");
+    potion.data_mut().ominous_amplifier = Some(2);
+    for (stack, omen) in [(potion, 2), (speed("minecraft:ominous_bottle"), 0)] {
+        game.potions.effects.list.clear();
+        assert!(game.finish_drinking(slot, &stack));
+        assert_eq!(game.potions.effects.amplifier("speed"), Some(1));
+        assert_eq!(game.potions.effects.amplifier("bad_omen"), Some(omen));
+    }
+
     game.potions.effects.list.clear();
     let mut bottle = ItemStack::new("minecraft:ominous_bottle", 1);
     bottle.data_mut().set_other(

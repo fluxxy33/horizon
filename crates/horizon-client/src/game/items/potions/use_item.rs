@@ -260,11 +260,7 @@ impl Game<'_> {
         self.award_stat("used", &stack.item, 1);
         self.trigger_item("minecraft:consume_item", stack);
         self.post_entity_event("minecraft:drink", horizon_client::mobs::Who::Player);
-        if &*stack.item == "minecraft:ominous_bottle" {
-            self.drink_ominous_bottle(slot, stack);
-            return;
-        }
-        self.apply_potion_contents(stack);
+        self.apply_consumed_effects(stack);
         // Consumable.onConsume: the stack's own effects, on the logical server.
         if self.is_logical_server()
             && let Some(consumable) = self.consumable(stack)
@@ -280,7 +276,8 @@ impl Game<'_> {
                     *self.stack_in_mut(slot) = None;
                 }
             }
-            let bottle = Some("minecraft:glass_bottle".into());
+            let bottle =
+                (&*stack.item == "minecraft:potion").then(|| "minecraft:glass_bottle".into());
             let Some(left) = horizon_client::item_sync::use_remainder(stack, bottle) else {
                 return;
             };
