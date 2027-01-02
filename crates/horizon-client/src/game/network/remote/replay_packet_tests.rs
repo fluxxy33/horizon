@@ -23,6 +23,28 @@ fn record_and_open(game: &mut Game<'_>, later: &[(u32, C)]) {
 
 #[test]
 #[ignore = "daily"]
+fn a_recording_opens_with_the_cracks_on_screen() {
+    with_client_game(|game| {
+        game.init_remote_for_replay().unwrap();
+        game.remote.as_mut().unwrap().entity_id = 1;
+        game.destroy_block_progress(50, [3, 64, 3], 7);
+        game.mining = Some(crate::game::Mining {
+            pos: [4, 64, 4],
+            progress: 0.55,
+            per_tick: 0.0,
+            ticks: 9,
+        });
+        record_and_open(game, &[]);
+        game.mining = None;
+        game.seek_studio_replay(0).unwrap();
+        let crack = |id| game.destroying.get(&id).map(|c| (c.0, c.1));
+        assert_eq!(crack(50), Some(([3, 64, 3], 7)));
+        assert_eq!(crack(1), Some(([4, 64, 4], 5)));
+    });
+}
+
+#[test]
+#[ignore = "daily"]
 fn anonymous_players_spawn_from_the_snapshot_and_the_stream() {
     use horizon_protocol::entity_data::{Value, serializer};
     with_client_game(|game| {

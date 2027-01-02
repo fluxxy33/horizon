@@ -1428,6 +1428,21 @@ impl Game<'_> {
         for packet in &entities {
             recorder.record_filtered_at(0, packet);
         }
+
+        // 5. The cracks on screen: a digger sends its next one only when the stage changes.
+        let own = self.mining.as_ref();
+        let own = own.and_then(|m| Some((r.entity_id, m.pos, m.stage()?)));
+        let others = self
+            .destroying
+            .iter()
+            .map(|(&id, &(pos, stage, _))| (id, pos, stage));
+        for (id, pos, progress) in others.chain(own) {
+            record_cb(
+                horizon_protocol::packets::play::Clientbound::BlockDestruction(
+                    horizon_protocol::packets::play::BlockDestruction { id, pos, progress },
+                ),
+            );
+        }
         log::info!(
             "Studio Recorder: Dumped initial world snapshot ({count} chunks, {} entities) at timestamp 0ms",
             r.entity_mirror.len()
