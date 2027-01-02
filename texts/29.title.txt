@@ -1,0 +1,1 @@
+bug(replay): a recording opens with the server's post effects

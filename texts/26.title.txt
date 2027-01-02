@@ -1,0 +1,1 @@
+bug(replay): a recording opens in the player's game mode

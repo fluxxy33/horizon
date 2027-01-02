@@ -1,0 +1,1 @@
+bug(replay): a recording keeps the size of an entity already in view

@@ -1,0 +1,1 @@
+bug(replay): a recording opens with the items still cooling down
