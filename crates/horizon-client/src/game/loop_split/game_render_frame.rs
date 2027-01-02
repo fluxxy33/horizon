@@ -584,12 +584,23 @@ impl Game<'_> {
             self.shader_reload_overlay = None;
             self.shader_toggle_pending = false;
             let now = Instant::now();
-            let frame =
-                self.pack_reload
-                    .as_mut()
-                    .unwrap()
-                    .overlay
-                    .frame(now, progress, self.frame_ticks);
+            let reload = self.pack_reload.as_mut().unwrap();
+            // The pack is applied and only its shaders are left: a v2 listener hears their progress.
+            let shaders = reload.waiting_for_shaders.map(|_| {
+                if reload.overlay.is_finished() {
+                    (1.0, String::new())
+                } else {
+                    shader_compile_status(
+                        self.renderer.as_ref().and_then(Renderer::shader_job_counts),
+                    )
+                }
+            });
+            // The stock bar stays full rather than running back.
+            let shown = match &shaders {
+                Some((actual, _)) if self.reload_overlay_v2_policy.is_some() => *actual,
+                _ => progress,
+            };
+            let frame = reload.overlay.frame(now, shown, self.frame_ticks);
             let gui = Self::gui_metrics(size, self.settings.gui_scale_inputs());
             let (style, logo) = Self::native_loading_overlay_brand(
                 self.settings.file.bool("darkMojangStudiosBackground"),
@@ -599,19 +610,29 @@ impl Game<'_> {
                 frame.progress,
             );
             let overlay = &self.pack_reload.as_ref().unwrap().overlay;
-            let v2_state = mod_api::ReloadOverlayState::new(
-                mod_api::ReloadOverlayCause::ResourceReload,
-                progress,
-                style,
-            )
-            .with_stage(Some(stage))
-            .with_timing(
-                frame.progress,
-                overlay.elapsed_ms(now),
-                self.frame_ticks * 50.0,
-                overlay.finishing_ms(now),
-            );
-            if let Some((batch, rep)) = self.try_reload_overlay_v2(size, v2_state, line) {
+            let (cause, actual, v2_line, v2_stage) = match &shaders {
+                Some((actual, line)) => (
+                    mod_api::ReloadOverlayCause::ShaderCompile,
+                    *actual,
+                    line.as_str(),
+                    None,
+                ),
+                None => (
+                    mod_api::ReloadOverlayCause::ResourceReload,
+                    progress,
+                    line,
+                    Some(stage),
+                ),
+            };
+            let v2_state = mod_api::ReloadOverlayState::new(cause, actual, style)
+                .with_stage(v2_stage)
+                .with_timing(
+                    frame.progress,
+                    overlay.elapsed_ms(now),
+                    self.frame_ticks * 50.0,
+                    overlay.finishing_ms(now),
+                );
+            if let Some((batch, rep)) = self.try_reload_overlay_v2(size, v2_state, v2_line) {
                 let was_blocked = self.reload_overlay_shown();
                 self.reload_overlay_v2_policy = Some(rep);
                 self.reload_overlay_hidden = !rep.opaque && !rep.block_input;

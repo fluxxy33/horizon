@@ -502,7 +502,9 @@ impl Game<'_> {
             return;
         };
         let now = Instant::now();
-        if let Some(since) = reload.waiting_for_shaders {
+        if let Some(since) = reload.waiting_for_shaders
+            && !reload.overlay.is_finished()
+        {
             let timed_out = now.duration_since(since) >= std::time::Duration::from_secs(15);
             let left_world = self.title.is_some() || self.player.is_none();
             let still_loading = self
@@ -515,7 +517,6 @@ impl Game<'_> {
             if timed_out && still_loading && !left_world {
                 self.native_shaders.overlay_timed_out = true;
             }
-            reload.waiting_for_shaders = None;
             reload.overlay.finish(now);
             return;
         }
@@ -1020,7 +1021,9 @@ pub(super) struct PackReload {
     pub(super) progress: super::Progress,
     kind: ReloadKind,
     handle: Option<std::thread::JoinHandle<StageResult>>,
-    waiting_for_shaders: Option<Instant>,
+    /// When the applied pack began to wait for its shaders. Kept through the exit,
+    /// so mods don't see the cause change back.
+    pub(super) waiting_for_shaders: Option<Instant>,
     pub(super) overlay: horizon_client::level_loading::ReloadOverlay,
 }
 impl PackReload {
