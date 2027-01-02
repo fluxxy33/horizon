@@ -3,7 +3,8 @@
 //! `Dolphin.MoveToItemGoal` walk to.
 use crate::mob_level::MobLevel;
 use horizon_client::{
-    items::Items,
+    item_sync,
+    items::{ItemStack, Items},
     mobs::{
         Species, dolphin,
         equip::Slot,
@@ -17,7 +18,7 @@ use horizon_core::geometry::Vec3;
 /// methods, which mods target. Each runs the function of this module of the same name.
 pub trait FoxLevel: MobLevel {
     /// `Fox.isConsumableFood` ([`fox_food`]).
-    fn fox_food(&self, item: &str) -> bool;
+    fn fox_food(&self, stack: &ItemStack) -> bool;
     /// `Fox.pickUpItem` ([`fox_pick_up`]).
     fn fox_pick_up(&mut self, fox_index: usize, item_index: usize);
 }
@@ -46,10 +47,10 @@ pub fn tick_foxes<L: FoxLevel + ?Sized>(l: &mut L) {
                     j += 1;
                     continue;
                 }
-                let item_food = l.fox_food(&e.stack.item);
+                let item_food = l.fox_food(&e.stack);
                 let held_food = l.mobs()[i]
                     .extra
-                    .main_hand_id()
+                    .main_hand_stack()
                     .is_some_and(|held| l.fox_food(held));
                 if !fox::can_hold_item(&l.mobs()[i], item_food, held_food) {
                     j += 1;
@@ -144,10 +145,9 @@ pub fn tick_dolphins<L: MobLevel + ?Sized>(l: &mut L) {
 }
 
 /// `Fox.isConsumableFood`.
-pub fn fox_food(items: &Items, item: &str) -> bool {
-    items
-        .get(item)
-        .is_some_and(|i| i.food.is_some() && i.consumable.is_some())
+pub fn fox_food(items: &Items, stack: &ItemStack) -> bool {
+    let default = items.get(&stack.item).and_then(|i| i.food);
+    item_sync::food(stack, default).is_some() && item_sync::consumable(stack, items).is_some()
 }
 
 /// `Fox.pickUpItem`: the extra items drop where it stands, what it held is spat out
