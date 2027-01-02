@@ -1,0 +1,1 @@
+bug(worldgen): load very large structure templates from mods
