@@ -343,8 +343,12 @@ impl Game<'_> {
         let saddle = self
             .held()
             .filter(|s| !m.extra.saddled() && self.equips_on_click(m, s, "saddle"))
-            // Pig.mobInteract: food is eaten first.
-            .filter(|_| !m.kind.food.iter().any(|f| f.as_str() == item))
+            // Pig.mobInteract: food goes to Animal.mobInteract first, and is equipped only if the
+            // animal does not take it.
+            .filter(|_| {
+                !m.kind.food.iter().any(|f| f.as_str() == item)
+                    || !horizon_client::mobs::ai::takes_food(m)
+            })
             .map(|s| {
                 (
                     ItemStack {
@@ -2819,7 +2823,7 @@ mod tests {
                 assert_eq!(shown.sounds, heard, "{kind}");
             }
         }
-        // Pig.mobInteract: food is eaten before it is a saddle.
+        // Pig.mobInteract: food is eaten before it is a saddle, unless the animal takes none.
         let mut carrot = ItemStack::new("minecraft:carrot", 1);
         let fields = [
             ("slot", Tag::String("saddle".into())),
@@ -2828,9 +2832,12 @@ mod tests {
         carrot
             .data_mut()
             .set_other("minecraft:equippable", Some(Tag::compound(fields)));
-        mount(&mut game, "minecraft:pig", 1, at, 7);
-        click(&mut game, carrot);
-        assert!(!game.mobs[0].extra.saddled());
+        for (in_love, saddled) in [(0, false), (600, true)] {
+            mount(&mut game, "minecraft:pig", 1, at, 7);
+            game.mobs[0].extra.in_love = in_love;
+            click(&mut game, carrot.clone());
+            assert_eq!(game.mobs[0].extra.saddled(), saddled, "in love: {in_love}");
+        }
     }
 
     /// `LivingEntity.onEquipItem`: a saddle or horse armour plays its equip sound
